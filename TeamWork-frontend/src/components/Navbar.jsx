@@ -2,152 +2,167 @@ import { useState, useRef, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Menu, Bell, ChevronDown, LogOut, User } from "lucide-react";
 import Avatar from "./ui/Avatar";
+import { useAuth } from "../context/useAuth";
 
-const getInitials = (name = "") =>
-  name
-    .split(" ")
-    .filter(Boolean)
-    .map((part) => part[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase() || "U";
-
-const getAvatarColor = (name = "") => {
-  const colors = [
-    "bg-indigo-600",
-    "bg-purple-600",
-    "bg-emerald-600",
-    "bg-amber-600",
-    "bg-rose-600",
-  ];
-  const index = (name || "user").length % colors.length;
-  return colors[index];
-};
-
-const Navbar = ({ onToggleMobileMenu, currentUser, unreadCount = 0 }) => {
+const Navbar = ({
+  onToggleMobileMenu,
+  mobileMenuOpen = false,
+  currentUser,
+  unreadCount = 0,
+}) => {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef(null);
-  const workspaceMenuRef = useRef(null);
   const navigate = useNavigate();
+  const { user: authUser, isAuthenticated, logout } = useAuth();
+  const activeUser = currentUser || authUser;
 
   useEffect(() => {
     function handleClickOutside(event) {
       if (userMenuRef.current && !userMenuRef.current.contains(event.target)) {
         setUserMenuOpen(false);
       }
-      if (workspaceMenuRef.current && !workspaceMenuRef.current.contains(event.target)) {
-        setWorkspaceMenuOpen(false);
+    }
+
+    function handleKeyDown(event) {
+      if (event.key === "Escape") {
+        setUserMenuOpen(false);
       }
     }
+
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, []);
 
   const handleSignOut = () => {
-    localStorage.removeItem("token");
+    logout();
     setUserMenuOpen(false);
     navigate("/");
   };
 
+  const notificationsLabel =
+    unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications";
+
   return (
-    <header className="h-16 border-b border-gray-200 bg-white px-4 sm:px-6 flex items-center justify-between sticky top-0 z-30">
-      {/* Left side: Mobile menu toggle + Logo + Workspace Context */}
-      <div className="flex items-center gap-3">
+    <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-slate-200 bg-white px-4 shadow-2xs sm:px-6">
+      {/* Left side: Mobile menu toggle + Logo */}
+      <div className="flex min-w-0 items-center gap-3">
         <button
           type="button"
           onClick={onToggleMobileMenu}
-          className="md:hidden p-2 rounded-lg text-gray-500 hover:text-gray-900 hover:bg-gray-100 transition focus:outline-none"
-          aria-label="Toggle mobile menu"
+          aria-expanded={mobileMenuOpen}
+          aria-label="Toggle navigation menu"
+          className="md:hidden rounded-lg p-2 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 cursor-pointer"
         >
-          <Menu className="w-5 h-5" />
+          <Menu className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
         </button>
 
-        <Link to="/" className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white font-bold text-base shadow-xs">
+        <Link
+          to={isAuthenticated ? "/dashboard" : "/"}
+          className="flex items-center gap-2.5 rounded-lg focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+        >
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-base font-bold text-white shadow-xs">
             TF
           </div>
-          <span className="text-xl font-bold text-gray-900 tracking-tight hidden sm:inline-block">
+          <span className="hidden text-xl font-bold tracking-tight text-slate-900 sm:inline-block">
             TeamFlow
           </span>
         </Link>
       </div>
 
       {/* Right side: Notification Bell + User Profile Menu */}
-      <div className="flex items-center gap-3">
-        {/* Notifications Icon */}
+      <div className="flex items-center gap-2.5 sm:gap-3">
         <Link
           to="/notifications"
-          className="relative rounded-lg p-2 text-gray-500 hover:bg-gray-100 hover:text-gray-900 transition focus:outline-none"
+          aria-label={notificationsLabel}
           title="Notifications"
+          className="relative rounded-lg p-2 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
         >
-          <Bell className="w-5 h-5" />
+          <Bell className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
           {unreadCount > 0 && (
-            <span className="absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white ring-2 ring-white">
-              {unreadCount}
+            <span
+              aria-hidden="true"
+              className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white"
+            >
+              {unreadCount > 99 ? "99+" : unreadCount}
             </span>
           )}
         </Link>
 
-        <div className="h-6 w-px bg-gray-200 hidden sm:block" />
+        <div className="hidden h-6 w-px bg-slate-200 sm:block" aria-hidden="true" />
 
         {/* User / Avatar Menu */}
         <div className="relative" ref={userMenuRef}>
           <button
             type="button"
             onClick={() => setUserMenuOpen((prev) => !prev)}
-            className="flex items-center gap-2.5 p-1 rounded-xl hover:bg-gray-50 transition focus:outline-none"
+            className="flex items-center gap-2.5 rounded-xl p-1 transition hover:bg-slate-50 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 cursor-pointer"
             aria-expanded={userMenuOpen}
+            aria-haspopup="true"
+            aria-label="Open account menu"
           >
             <Avatar
-              name={currentUser?.name || "User"}
-              initials={getInitials(currentUser?.name || "User")}
-              badgeColor={getAvatarColor(currentUser?.name || "User")}
+              name={activeUser?.name || "User"}
+              colorKey={activeUser?.id || activeUser?._id || activeUser?.name || "User"}
               size="sm"
             />
-            <div className="text-left hidden lg:block">
-              <p className="text-xs font-semibold text-gray-900 leading-tight">
-                {currentUser?.name || "User"}
+            <div className="hidden text-left lg:block">
+              <p className="text-xs font-semibold leading-tight text-slate-900">
+                {activeUser?.name || "User"}
               </p>
-              <p className="text-[11px] text-gray-500 leading-tight">
-                {currentUser?.email || ""}
+              <p className="text-xs leading-tight text-slate-500">
+                {activeUser?.email || ""}
               </p>
             </div>
-            <ChevronDown className="w-3.5 h-3.5 text-gray-400 hidden sm:block" />
+            <ChevronDown
+              className={`hidden h-4 w-4 text-slate-500 transition-transform sm:block ${
+                userMenuOpen ? "rotate-180" : ""
+              }`}
+              strokeWidth={2}
+              aria-hidden="true"
+            />
           </button>
 
           {userMenuOpen && (
-            <div className="absolute right-0 mt-2 w-56 rounded-xl border border-gray-200 bg-white p-1.5 shadow-lg z-50">
-              <div className="px-3 py-2 border-b border-gray-100">
-                <p className="text-xs font-semibold text-gray-900">{currentUser?.name || "User"}</p>
-                <p className="text-[11px] text-gray-500 truncate">{currentUser?.email || ""}</p>
+            <div className="absolute right-0 z-50 mt-2 w-56 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+              <div className="border-b border-slate-100 px-3 py-2">
+                <p className="truncate text-xs font-semibold text-slate-900">
+                  {activeUser?.name || "User"}
+                </p>
+                <p className="truncate text-xs text-slate-500">
+                  {activeUser?.email || ""}
+                </p>
               </div>
 
               <div className="py-1">
                 <Link
                   to="/profile"
                   onClick={() => setUserMenuOpen(false)}
-                  className="flex items-center gap-2 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 rounded-lg transition"
+                  className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
                 >
-                  <User className="w-3.5 h-3.5 text-gray-400" />
+                  <User className="h-4 w-4 text-slate-500" strokeWidth={2} aria-hidden="true" />
                   <span>My Profile</span>
                 </Link>
                 <Link
                   to="/notifications"
                   onClick={() => setUserMenuOpen(false)}
-                  className="flex items-center gap-2 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 rounded-lg transition"
+                  className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
                 >
-                  <Bell className="w-3.5 h-3.5 text-gray-400" />
+                  <Bell className="h-4 w-4 text-slate-500" strokeWidth={2} aria-hidden="true" />
                   <span>Notification Center</span>
                 </Link>
               </div>
 
-              <div className="border-t border-gray-100 pt-1 mt-1">
+              <div className="mt-1 border-t border-slate-100 pt-1">
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  className="flex items-center gap-2 w-full px-3 py-1.5 text-xs text-red-600 hover:bg-red-50 rounded-lg font-medium transition cursor-pointer"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-red-600 transition hover:bg-red-50 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 cursor-pointer"
                 >
-                  <LogOut className="w-3.5 h-3.5 text-red-500" />
+                  <LogOut className="h-4 w-4 text-red-500" strokeWidth={2} aria-hidden="true" />
                   <span>Sign out</span>
                 </button>
               </div>

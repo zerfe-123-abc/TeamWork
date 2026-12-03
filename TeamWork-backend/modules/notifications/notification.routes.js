@@ -1,6 +1,10 @@
 const express = require('express');
 
 const authenticate = require('../../middleware/auth.middleware');
+const {
+    validateNotificationQuery,
+    validateNotificationIdParam
+} = require('./notification.validator');
 
 const {
     readNotifications,
@@ -10,10 +14,10 @@ const {
 
 const router = express.Router();
 
-router.get('/', authenticate, readNotifications);
+router.get('/', authenticate, validateNotificationQuery, readNotifications);
 
 router.patch('/read-all', authenticate, markAllNotificationsAsRead);
 
-router.patch('/:notificationId', authenticate, markNotificationAsRead);
+router.patch('/:notificationId', authenticate, validateNotificationIdParam, markNotificationAsRead);
 
 module.exports = router;

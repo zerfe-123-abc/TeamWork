@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Plus,
   Search,
@@ -7,48 +7,25 @@ import {
   Layers,
   ArrowRight,
   Archive,
-  CheckCircle2,
-  ArchiveRestore
+  ArchiveRestore,
+  Users,
 } from "lucide-react";
 
+import Alert from "../components/ui/Alert";
+import Button from "../components/ui/Button";
 import PageHeader from "../components/ui/PageHeader";
+import { getInputClasses } from "../utils/uiClasses";
 import StatusBadge from "../components/ui/StatusBadge";
 import Avatar from "../components/ui/Avatar";
 import Modal from "../components/ui/Modal";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
 import EmptyState from "../components/ui/EmptyState";
 import apiClient from "../api/client";
+import { useAuth } from "../context/useAuth";
+import { useToast } from "../context/useToast";
 
 import ProjectForm from "../components/ProjectForm";
-import { useAuth } from "../context/AuthContext";
-import RoleGuard from "../components/RoleGuard";
 import PageLoader from "../components/ui/PageLoader";
-
-const getInitials = (name = "") => {
-  return name
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => word[0].toUpperCase())
-    .join("");
-};
-
-const avatarColors = [
-  "bg-indigo-100 text-indigo-700",
-  "bg-emerald-100 text-emerald-700",
-  "bg-amber-100 text-amber-700",
-  "bg-rose-100 text-rose-700",
-  "bg-sky-100 text-sky-700",
-];
-
-const getAvatarColor = (userId = "") => {
-  const index = userId
-    .toString()
-    .split("")
-    .reduce((sum, char) => sum + char.charCodeAt(0), 0);
-
-  return avatarColors[index % avatarColors.length];
-};
 
 const formatDate = (date) => {
   if (!date) return "No due date";
@@ -67,6 +44,10 @@ const formatDate = (date) => {
 };
 
 const Projects = () => {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const { showToast } = useToast();
+
   const [projectsList, setProjectsList] = useState([]);
   const [teams, setTeams] = useState([]);
   const [tasks, setTasks] = useState([]);
@@ -81,21 +62,24 @@ const Projects = () => {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [projectToArchive, setProjectToArchive] = useState(null);
 
-  const [successToast, setSuccessToast] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [createModalError, setCreateModalError] = useState("");
   const [loading, setLoading] = useState(true);
 
   const [isCreating, setIsCreating] = useState(false);
 
-  const { user } = useAuth();
-  const [successMessage, setSuccessMessage] = useState("");
-
+  const showSuccessToast = (message) => {
+    showToast({ type: "success", message });
+  };
 
   useEffect(() => {
     let isMounted = true;
 
     const loadData = async () => {
       try {
+        setLoading(true);
+        setErrorMessage("");
+
         const [teamRes, projectRes, taskRes] =
           await Promise.allSettled([
             apiClient.get("/teams"),
@@ -105,12 +89,15 @@ const Projects = () => {
 
         if (!isMounted) return;
 
+        const errors = [];
+
         let fetchedTeams = [];
         if (teamRes.status === "fulfilled") {
           const teamData =
             teamRes.value?.data?.teams ?? teamRes.value?.data ?? [];
           fetchedTeams = Array.isArray(teamData) ? teamData : [];
-          console.log("Fetched Teams:", fetchedTeams);
+        } else {
+          errors.push(teamRes.reason?.message || "Failed to load teams");
         }
 
         let fetchedProjects = [];
@@ -118,6 +105,8 @@ const Projects = () => {
           const projectData =
             projectRes.value?.data?.projects ?? projectRes.value?.data ?? [];
           fetchedProjects = Array.isArray(projectData) ? projectData : [];
+        } else {
+          errors.push(projectRes.reason?.message || "Failed to load projects");
         }
 
         let fetchedTasks = [];
@@ -125,27 +114,37 @@ const Projects = () => {
           const taskData =
             taskRes.value?.data?.tasks ?? taskRes.value?.data ?? [];
           fetchedTasks = Array.isArray(taskData) ? taskData : [];
+        } else if (fetchedTeams.length > 0 && taskRes.reason?.status !== 403) {
+          errors.push(taskRes.reason?.message || "Failed to load tasks");
         }
 
         setTeams(fetchedTeams);
         setProjectsList(fetchedProjects);
         setTasks(fetchedTasks);
 
-        const savedTeamExists = fetchedTeams.some(
-          (team) => (team._id || team.id) === selectedTeamId
-        );
+        if (errors.length > 0) {
+          setErrorMessage(errors.join(" • "));
+        }
 
-        if (!savedTeamExists && fetchedTeams.length > 0) {
-          const firstTeamId =
-            fetchedTeams[0]._id || fetchedTeams[0].id;
+        if (fetchedTeams.length === 0) {
+          setSelectedTeamId("");
+          localStorage.removeItem("selectedTeamId");
+        } else {
+          const storedTeamId = localStorage.getItem("selectedTeamId") || "";
+          const savedTeamExists = fetchedTeams.some(
+            (team) => (team._id || team.id) === storedTeamId
+          );
 
-          setSelectedTeamId(firstTeamId);
-          localStorage.setItem("selectedTeamId", firstTeamId);
+          const nextTeamId = savedTeamExists
+            ? storedTeamId
+            : (fetchedTeams[0]._id || fetchedTeams[0].id);
+
+          setSelectedTeamId(nextTeamId);
+          localStorage.setItem("selectedTeamId", nextTeamId);
         }
       } catch (error) {
         if (isMounted) {
           setErrorMessage(
-            error.response?.data?.message ||
             error.message ||
             "Failed to fetch projects"
           );
@@ -159,10 +158,10 @@ const Projects = () => {
     return () => {
       isMounted = false;
     };
-  }, [selectedTeamId]);
+  }, []);
 
   // --------------------------------------------------
-  // Selected team
+  // Selected team & permissions
   // --------------------------------------------------
 
   const selectedTeam = useMemo(() => {
@@ -171,8 +170,29 @@ const Projects = () => {
     );
   }, [teams, selectedTeamId]);
 
-
   const currentTeamRole = selectedTeam?.myRole || selectedTeam?.role || "MEMBER";
+  const isTeamArchived = Boolean(selectedTeam?.archivedAt);
+  const currentUserId = user?.id || user?._id;
+
+  const canManageProject = (project) => {
+    if (!selectedTeam) {
+      return false;
+    }
+
+    if (["OWNER", "ADMIN"].includes(currentTeamRole)) {
+      return true;
+    }
+
+    const projectOwnerId =
+      typeof project.owner === "object"
+        ? project.owner?._id || project.owner?.id
+        : project.owner;
+
+    return Boolean(
+      currentUserId &&
+      projectOwnerId?.toString() === currentUserId.toString()
+    );
+  };
   // --------------------------------------------------
   // Project progress
   // --------------------------------------------------
@@ -213,16 +233,22 @@ const Projects = () => {
 
   const handleCreateProject = async (formData) => {
     if (!formData.name.trim()) {
+      setCreateModalError("Project name is required.");
       return;
     }
 
     if (!selectedTeamId) {
-      setErrorMessage("Please select a team first.");
+      setCreateModalError("Please select a team first.");
+      return;
+    }
+
+    if (isTeamArchived) {
+      setCreateModalError("Cannot create projects in an archived team.");
       return;
     }
 
     try {
-      setErrorMessage("");
+      setCreateModalError("");
       setIsCreating(true);
 
       const response = await apiClient.post("/projects", {
@@ -242,24 +268,17 @@ const Projects = () => {
       ]);
 
       setIsCreateModalOpen(false);
+      setCreateModalError("");
 
-      setSuccessToast(
+      showSuccessToast(
         `Project "${createdProject.name}" created successfully!`
       );
-
-      setTimeout(() => {
-        setSuccessToast("");
-      }, 4000);
-
     } catch (error) {
-      setErrorMessage(
-        error.response?.data?.message ||
+      setCreateModalError(
         error.message ||
         "Failed to create project"
       );
-
-    }
-    finally {
+    } finally {
       setIsCreating(false);
     }
   };
@@ -269,7 +288,7 @@ const Projects = () => {
   // --------------------------------------------------
 
   const handleArchiveProject = async () => {
-    if (!projectToArchive) {
+    if (!projectToArchive || isTeamArchived) {
       return;
     }
 
@@ -292,31 +311,32 @@ const Projects = () => {
         )
       );
 
-      setSuccessToast(
+      showSuccessToast(
         `Project "${projectToArchive.name}" archived.`
       );
 
       setProjectToArchive(null);
-
-      setTimeout(() => {
-        setSuccessToast("");
-      }, 4000);
     } catch (error) {
       setErrorMessage(
-        error.response?.data?.message ||
         error.message ||
         "Failed to archive project"
       );
     }
   };
+
   const handleRestoreProject = async (projectId) => {
+    if (isTeamArchived) {
+      return;
+    }
+
     try {
+      setErrorMessage("");
       const response = await apiClient.patch(
         `/projects/${projectId}/restore`
       );
 
       const data = response?.data ?? response;
-      const restoredProject = data?.restoredProject;
+      const restoredProject = data?.restoredProject ?? response?.restoredProject;
 
       if (!restoredProject) {
         throw new Error("Project restored, but response data is missing.");
@@ -330,12 +350,11 @@ const Projects = () => {
         )
       );
 
-      setSuccessMessage(
-        data.message || "Project restored successfully!"
+      showSuccessToast(
+        response?.message || data?.message || "Project restored successfully!"
       );
     } catch (error) {
       setErrorMessage(
-        error.response?.data?.message ||
         error.message ||
         "Failed to restore project"
       );
@@ -404,18 +423,11 @@ const Projects = () => {
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Error */}
       {errorMessage && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm font-medium text-rose-800">
-          {errorMessage}
-        </div>
-      )}
-
-      {/* Toast */}
-      {successToast && (
-        <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-sm font-medium text-emerald-800 shadow-xs">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-
-          <span>{successToast}</span>
-        </div>
+        <Alert
+          variant="error"
+          message={errorMessage}
+          onDismiss={() => setErrorMessage("")}
+        />
       )}
 
       {/* Header */}
@@ -427,116 +439,144 @@ const Projects = () => {
             : "Plan, track, and ship high-impact deliverables with your team."
         }
         actions={
-          <button
+          <Button
             type="button"
-            onClick={() => setIsCreateModalOpen(true)}
-            disabled={!selectedTeamId}
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-xs hover:bg-indigo-500 focus:outline-none transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            variant="primary"
+            size="md"
+            onClick={() => {
+              setCreateModalError("");
+              setIsCreateModalOpen(true);
+            }}
+            disabled={!selectedTeamId || isTeamArchived}
+            title={
+              isTeamArchived
+                ? "Archived teams are read-only"
+                : !selectedTeamId
+                  ? "Select a team first"
+                  : "Create Project"
+            }
           >
             <Plus className="w-4 h-4" />
 
             <span>Create Project</span>
-          </button>
+          </Button>
         }
       />
-      {successMessage && (
-        <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-          {successMessage}
-        </div>
+
+      {isTeamArchived && (
+        <Alert variant="warning">
+          This team is archived and read-only. Existing projects and tasks remain visible, but creating, archiving, or restoring projects is disabled.
+        </Alert>
       )}
 
-      {/* Search + Filters */}
-      <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
-        {/* Search */}
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-
-          <input
-            type="text"
-            placeholder="Search projects by name or description..."
-            value={searchQuery}
-            onChange={(e) =>
-              setSearchQuery(e.target.value)
-            }
-            className="w-full pl-9 pr-4 py-2 bg-white border border-gray-200 rounded-xl text-sm placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition"
-          />
-        </div>
-
-        {/* Team Selector */}
-        <div className="flex items-center gap-2">
-          <Layers className="w-4 h-4 text-gray-400" />
-
-          <select
-            value={selectedTeamId}
-            onChange={(e) => {
-              const teamId = e.target.value;
-
-              setSelectedTeamId(teamId);
-
-              localStorage.setItem(
-                "selectedTeamId",
-                teamId
-              );
-
-              setSearchQuery("");
-              setStatusFilter("ALL");
-            }}
-            className="rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
-          >
-            {teams.map((team) => {
-              const teamId = team._id || team.id;
-
-              return (
-                <option key={teamId} value={teamId}>
-                  {team.name}
-                </option>
-              );
-            })}
-          </select>
-        </div>
-
-        {/* Status Filters */}
-        <div className="flex items-center gap-1 bg-white border border-gray-200 p-1 rounded-xl text-xs font-medium self-start sm:self-auto overflow-x-auto max-w-full">
-          {[
-            "ALL",
-            "PLANNING",
-            "ACTIVE",
-            "COMPLETED",
-            "ARCHIVED",
-          ].map((status) => (
-            <button
-              key={status}
-              type="button"
-              onClick={() => setStatusFilter(status)}
-              className={`px-3 py-1.5 rounded-lg transition capitalize whitespace-nowrap cursor-pointer ${statusFilter === status
-                ? "bg-indigo-50 text-indigo-700 font-semibold"
-                : "text-gray-500 hover:text-gray-900"
-                }`}
-            >
-              {status === "ALL"
-                ? "All Projects"
-                : status
-                  .replace("_", " ")
-                  .toLowerCase()}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Projects */}
-      {filteredProjects.length === 0 ? (
+      {teams.length === 0 ? (
         <EmptyState
-          icon={Layers}
-          title="No projects match your filter"
-          description="Try modifying your search query or clear the status filter to see other projects."
-          actionLabel="Clear Filters"
-          onAction={() => {
-            setSearchQuery("");
-            setStatusFilter("ALL");
-          }}
+          icon={Users}
+          title="No teams yet"
+          description="Create a new team or accept a team invitation to start organizing projects."
+          actionLabel="Go to Teams"
+          onAction={() => navigate("/team")}
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <>
+          {/* Search + Filters */}
+          <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+            {/* Search */}
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+
+              <input
+                type="text"
+                aria-label="Search projects"
+                placeholder="Search projects by name or description..."
+                value={searchQuery}
+                onChange={(e) =>
+                  setSearchQuery(e.target.value)
+                }
+                className={getInputClasses({
+                  className: "pl-9 pr-4",
+                })}
+              />
+            </div>
+
+            {/* Team Selector */}
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-slate-400" />
+
+              <select
+                aria-label="Filter projects by team"
+                value={selectedTeamId}
+                onChange={(e) => {
+                  const teamId = e.target.value;
+
+                  setSelectedTeamId(teamId);
+
+                  localStorage.setItem(
+                    "selectedTeamId",
+                    teamId
+                  );
+
+                  setSearchQuery("");
+                  setStatusFilter("ALL");
+                }}
+                className={getInputClasses({
+                  className: "w-auto",
+                })}
+              >
+                {teams.map((team) => {
+                  const teamId = team._id || team.id;
+
+                  return (
+                    <option key={teamId} value={teamId}>
+                      {team.name}{team.archivedAt ? " (Archived)" : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            {/* Status Filters */}
+            <div className="flex items-center gap-1 bg-white border border-slate-200 p-1 rounded-xl text-xs font-medium self-start sm:self-auto overflow-x-auto max-w-full shadow-xs">
+              {[
+                "ALL",
+                "PLANNING",
+                "ACTIVE",
+                "COMPLETED",
+                "ARCHIVED",
+              ].map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() => setStatusFilter(status)}
+                  className={`px-3 py-1.5 rounded-lg transition capitalize whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${statusFilter === status
+                    ? "bg-indigo-50 text-indigo-700 font-semibold"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-50"
+                    }`}
+                >
+                  {status === "ALL"
+                    ? "All Projects"
+                    : status
+                      .replace("_", " ")
+                      .toLowerCase()}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Projects */}
+          {filteredProjects.length === 0 ? (
+            <EmptyState
+              icon={Layers}
+              title="No projects match your filter"
+              description="Try modifying your search query or clear the status filter to see other projects."
+              actionLabel="Clear Filters"
+              onAction={() => {
+                setSearchQuery("");
+                setStatusFilter("ALL");
+              }}
+            />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {filteredProjects.map((project) => {
             const projectId =
               project._id || project.id;
@@ -560,27 +600,20 @@ const Projects = () => {
               project.progress ??
               getProjectProgress(projectId);
 
-            const initials = getInitials(
-              owner?.name
-            );
-
-            const badgeColor = getAvatarColor(
-              owner?._id || owner?.id || projectId
-            );
+            const ownerKey = owner?._id || owner?.id || projectId;
 
             return (
               <div
                 key={projectId}
-                className="group relative flex flex-col justify-between rounded-2xl border border-gray-200 bg-white p-5 shadow-xs transition hover:border-indigo-200 hover:shadow-md"
+                className="group relative flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-indigo-200 hover:shadow-md"
               >
-                {/* Card Top */}
                 {/* Card Top */}
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <span
-                      className={`text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-md ${isArchived
+                      className={`text-xs font-semibold px-2 py-0.5 rounded-md ${isArchived
                         ? "bg-amber-50 text-amber-700"
-                        : "bg-indigo-50 text-indigo-600"
+                        : "bg-indigo-50 text-indigo-700"
                         }`}
                     >
                       {isArchived ? "Archived Project" : "Team Project"}
@@ -592,12 +625,12 @@ const Projects = () => {
                   <div>
                     <Link
                       to={`/projects/${projectId}`}
-                      className="text-base font-bold text-gray-900 group-hover:text-indigo-600 transition"
+                      className="text-base font-bold text-slate-900 group-hover:text-indigo-600 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 rounded-sm"
                     >
                       {project.name}
                     </Link>
 
-                    <p className="mt-1 text-xs text-gray-500 line-clamp-2 leading-relaxed">
+                    <p className="mt-1 text-xs text-slate-500 line-clamp-2 leading-relaxed">
                       {project.description || "No description provided."}
                     </p>
                   </div>
@@ -605,23 +638,21 @@ const Projects = () => {
 
                 {/* Progress */}
                 <div className="my-4 space-y-1.5">
-                  <div className="flex justify-between text-xs text-gray-600 font-medium">
+                  <div className="flex justify-between text-xs text-slate-600 font-medium">
                     <span>
                       Delivery Progress
                     </span>
 
-                    <span className="font-semibold text-gray-900">
+                    <span className="font-semibold text-slate-900">
                       {progress}%
                     </span>
                   </div>
 
-                  <div className="w-full bg-gray-100 rounded-full h-2 overflow-hidden">
+                  <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
                     <div
                       className={`h-2 rounded-full transition-all ${progress === 100
                         ? "bg-emerald-500"
-                        : progress > 50
-                          ? "bg-indigo-600"
-                          : "bg-amber-500"
+                        : "bg-indigo-600"
                         }`}
                       style={{
                         width: `${progress}%`,
@@ -629,37 +660,36 @@ const Projects = () => {
                     />
                   </div>
 
-                  <p className="text-[11px] text-gray-400">
+                  <p className="text-xs text-slate-500">
                     {completedCount} of{" "}
                     {projectTasks.length} tasks completed
                   </p>
                 </div>
 
                 {/* Bottom Meta */}
-                <div className="border-t border-gray-100 pt-3 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2">
+                <div className="border-t border-slate-100 pt-3 flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
                     <Avatar
                       name={
                         owner?.name || "Unknown"
                       }
-                      initials={initials}
-                      badgeColor={badgeColor}
+                      colorKey={ownerKey}
                       size="xs"
                     />
 
-                    <div className="text-[11px]">
-                      <span className="text-gray-400">
+                    <div className="text-xs truncate">
+                      <span className="text-slate-500">
                         Owner:{" "}
                       </span>
 
-                      <span className="font-medium text-gray-700">
+                      <span className="font-medium text-slate-700">
                         {owner?.name || "Unknown"}
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 text-gray-500 text-[11px]">
-                    <Calendar className="w-3 h-3 text-gray-400" />
+                  <div className="flex items-center gap-1.5 text-slate-500 text-xs shrink-0">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400" />
 
                     <span>
                       {isArchived
@@ -670,71 +700,80 @@ const Projects = () => {
                 </div>
 
                 {/* Footer */}
-                <div className="mt-3 pt-2.5 border-t border-gray-50 flex items-center justify-between">
+                <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between">
                   <Link
                     to={`/projects/${projectId}`}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-500"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 rounded-sm"
                   >
                     <span>View Project</span>
 
                     <ArrowRight className="w-3.5 h-3.5" />
                   </Link>
 
-                  {!isArchived && (
-                    <RoleGuard
-                      userRole={currentTeamRole}
-                      allowedRole={["OWNER", "ADMIN"]}
+                  {!isArchived && canManageProject(project) && (
+                    <button
+                      type="button"
+                      disabled={isTeamArchived}
+                      onClick={() =>
+                        setProjectToArchive(
+                          project
+                        )
+                      }
+                      aria-label={`Archive ${project.name}`}
+                      className="text-slate-400 hover:text-slate-600 hover:bg-slate-100 p-1.5 rounded-md transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:opacity-40 disabled:cursor-not-allowed"
+                      title={
+                        isTeamArchived
+                          ? "Archived team is read-only"
+                          : "Archive Project"
+                      }
                     >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setProjectToArchive(
-                            project
-                          )
-                        }
-                        className="text-gray-400 hover:text-gray-600 p-1 rounded-md transition cursor-pointer"
-                        title="Archive Project"
-                      >
-                        <Archive className="w-3.5 h-3.5" />
-                      </button>
-                    </RoleGuard>
-
+                      <Archive className="w-3.5 h-3.5" />
+                    </button>
                   )}
-                  {isArchived && (
-                    <RoleGuard
-                      userRole={currentTeamRole}
-                      allowedRole={["OWNER", "ADMIN"]}
+                  {isArchived && canManageProject(project) && (
+                    <button
+                      type="button"
+                      disabled={isTeamArchived}
+                      onClick={() => handleRestoreProject(projectId)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 hover:text-emerald-700 rounded-md px-1.5 py-0.5 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 disabled:opacity-40 disabled:cursor-not-allowed"
+                      title={
+                        isTeamArchived
+                          ? "Archived team is read-only"
+                          : "Restore Project"
+                      }
                     >
-                      <button
-                        type="button"
-                        onClick={() => handleRestoreProject(projectId)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 hover:text-emerald-700 transition"
-                        title="Restore Project"
-                      >
-                        <ArchiveRestore className="w-3.5 h-3.5" />
-                        <span>Restore</span>
-                      </button>
-                    </RoleGuard>
+                      <ArchiveRestore className="w-3.5 h-3.5" />
+                      <span>Restore</span>
+                    </button>
                   )}
                 </div>
               </div>
             );
           })}
         </div>
+          )}
+        </>
       )}
 
       {/* Create Project Modal */}
       <Modal
         isOpen={isCreateModalOpen}
-        onClose={() => setIsCreateModalOpen(false)}
+        onClose={() => {
+          setIsCreateModalOpen(false);
+          setCreateModalError("");
+        }}
         title="Create New Project"
         description="Establish goals and target delivery dates for your team."
       >
         <ProjectForm
           onSubmit={handleCreateProject}
-          onCancel={() => setIsCreateModalOpen(false)}
+          onCancel={() => {
+            setIsCreateModalOpen(false);
+            setCreateModalError("");
+          }}
           submitLabel="Create Project"
           isSubmitting={isCreating}
+          error={createModalError}
         />
       </Modal>
       {/* Archive Confirmation */}

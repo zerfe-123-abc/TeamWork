@@ -1,101 +1,224 @@
-import { useState, useEffect, useMemo } from "react";
-import { Link } from "react-router-dom";
+import { useState, useEffect, useMemo, useRef } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import {
   Activity as ActivityIcon,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   FolderKanban,
   UserPlus,
   MessageSquare,
   FilePlus2,
   Filter,
   Users,
+  X,
 } from "lucide-react";
 import apiClient from "../api/client";
+import {
+  ACTIVITY_CATEGORY_FILTERS,
+  formatActivityDescription,
+  getActivityTaskDestination,
+} from "../utils/activityHelpers";
+import { getButtonClasses } from "../utils/uiClasses";
 
+import Alert from "../components/ui/Alert";
+import Button from "../components/ui/Button";
 import PageHeader from "../components/ui/PageHeader";
 import PageLoader from "../components/ui/PageLoader";
 import Avatar from "../components/ui/Avatar";
 import EmptyState from "../components/ui/EmptyState";
 
+const PAGE_SIZE = 20;
+
+const EMPTY_PAGINATION = {
+  page: 1,
+  limit: PAGE_SIZE,
+  total: 0,
+  totalPages: 0,
+};
+
 const Activity = () => {
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const rawProjectId = searchParams.get("projectId");
+  const projectId = typeof rawProjectId === "string" ? rawProjectId.trim() : "";
+
   const [activitiesList, setActivitiesList] = useState([]);
   const [filterType, setFilterType] = useState("ALL");
-  const [loading, setLoading] = useState(true);
+  const [pageState, setPageState] = useState({ projectId: "", page: 1 });
+  const [pagination, setPagination] = useState(EMPTY_PAGINATION);
+  const [completedRequestKey, setCompletedRequestKey] = useState("");
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [retryCount, setRetryCount] = useState(0);
+  const [projectContext, setProjectContext] = useState({ projectId: "", name: "" });
+  const latestRequestIdRef = useRef(0);
+  const projectNamesCacheRef = useRef({});
+
+  const currentPage = pageState.projectId === projectId ? pageState.page : 1;
+
+  const stateProjectName =
+    projectId &&
+    location.state?.projectId === projectId &&
+    typeof location.state?.projectName === "string"
+      ? location.state.projectName.trim()
+      : "";
+
+  const resolvedProjectName =
+    stateProjectName ||
+    (projectContext.projectId === projectId ? projectContext.name : "");
+
+  const selectedFilter = useMemo(
+    () =>
+      ACTIVITY_CATEGORY_FILTERS.find((item) => item.key === filterType) ||
+      ACTIVITY_CATEGORY_FILTERS[0],
+    [filterType]
+  );
+
+  const activeRequestKey = `${projectId}|${filterType}|${currentPage}|${retryCount}`;
+  const loading = completedRequestKey !== activeRequestKey;
+  const visibleErrorMessage = loading ? "" : errorMessage;
 
   useEffect(() => {
-    let isMounted = true;
+    let isActive = true;
+    const requestId = ++latestRequestIdRef.current;
 
     const loadActivities = async () => {
       try {
-        setLoading(true);
-        setErrorMessage("");
+        const params = new URLSearchParams({
+          page: String(currentPage),
+          limit: String(PAGE_SIZE),
+        });
 
-        const res = await apiClient.get("/activities?limit=50");
+        if (projectId) {
+          params.set("projectId", projectId);
+        }
+
+        if (selectedFilter.actions.length > 0) {
+          params.set("actions", selectedFilter.actions.join(","));
+        }
+
+        if (projectId && stateProjectName) {
+          projectNamesCacheRef.current[projectId] = stateProjectName;
+        }
+
+        const cachedProjectName = projectId
+          ? projectNamesCacheRef.current[projectId]
+          : "";
+        const shouldLookupProject = Boolean(
+          projectId && !stateProjectName && !cachedProjectName
+        );
+
+        const activityPromise = apiClient.get(`/activities?${params.toString()}`);
+        const projectPromise = shouldLookupProject
+          ? apiClient
+              .get(`/projects/${encodeURIComponent(projectId)}`)
+              .catch(() => null)
+          : null;
+
+        const [res, projectRes] = await Promise.all([
+          activityPromise,
+          projectPromise,
+        ]);
+
+        if (!isActive || requestId !== latestRequestIdRef.current) {
+          return;
+        }
+
+        if (projectId && projectRes) {
+          const projectData = projectRes.data?.data ?? projectRes.data;
+          const fetchedProject = projectData?.project ?? projectData;
+          const fetchedName =
+            typeof fetchedProject?.name === "string"
+              ? fetchedProject.name.trim()
+              : "";
+
+          if (fetchedName) {
+            projectNamesCacheRef.current[projectId] = fetchedName;
+            setProjectContext({ projectId, name: fetchedName });
+          }
+        }
+
         const payload =
           res.data?.activities?.activities ??
           res.data?.activities ??
           res.data ??
           [];
+        const serverPagination = res.data?.pagination;
+        const normalizedActivities = Array.isArray(payload) ? payload : [];
+        const total =
+          typeof serverPagination?.total === "number"
+            ? serverPagination.total
+            : normalizedActivities.length;
+        const limit =
+          typeof serverPagination?.limit === "number"
+            ? serverPagination.limit
+            : PAGE_SIZE;
+        const totalPages =
+          typeof serverPagination?.totalPages === "number"
+            ? serverPagination.totalPages
+            : total > 0
+              ? Math.ceil(total / limit)
+              : 0;
 
-        if (isMounted) {
-          setActivitiesList(Array.isArray(payload) ? payload : []);
+        if (totalPages > 0 && currentPage > totalPages) {
+          setPageState({ projectId, page: totalPages });
+          return;
         }
+
+        setErrorMessage("");
+        setActivitiesList(normalizedActivities);
+        setPagination({
+          page:
+            typeof serverPagination?.page === "number"
+              ? serverPagination.page
+              : currentPage,
+          limit,
+          total,
+          totalPages,
+        });
+        setHasLoadedOnce(true);
+        setCompletedRequestKey(activeRequestKey);
       } catch (err) {
-        if (isMounted) {
-          // If 403 (user has no teams), treat gracefully as empty activity
-          if (err.status !== 403 && err.status !== 404) {
-            setErrorMessage(err.message || "Failed to load activity.");
-          }
-          setActivitiesList([]);
+        if (!isActive || requestId !== latestRequestIdRef.current) {
+          return;
         }
-      } finally {
-        if (isMounted) setLoading(false);
+
+        if (err.status !== 403 && err.status !== 404) {
+          setErrorMessage(err.message || "Failed to load activity.");
+        } else {
+          setErrorMessage("");
+        }
+        setActivitiesList([]);
+        setPagination(EMPTY_PAGINATION);
+        setHasLoadedOnce(true);
+        setCompletedRequestKey(activeRequestKey);
       }
     };
 
     loadActivities();
+
     return () => {
-      isMounted = false;
+      isActive = false;
     };
-  }, []);
+  }, [activeRequestKey, currentPage, projectId, selectedFilter, stateProjectName]);
 
-  /*
-   * --------------------------------------------------
-   * Apply activity-type filter
-   * --------------------------------------------------
-   */
-  const filteredActivities = useMemo(() => {
-    if (filterType === "ALL") return activitiesList;
+  const handleFilterChange = (nextFilterKey) => {
+    if (nextFilterKey === filterType) return;
+    setErrorMessage("");
+    setFilterType(nextFilterKey);
+    setPageState({ projectId, page: 1 });
+  };
 
-    return activitiesList.filter((act) => {
-      if (filterType === "TASK_CREATED") return act.action === "TASK_CREATED";
-      if (filterType === "TASK_UPDATED") {
-        return (
-          act.action === "TASK_UPDATED" ||
-          act.action === "TASK_ASSIGNED" ||
-          act.action === "TASK_ARCHIVED"
-        );
-      }
-      if (filterType === "COMMENT_CREATED") return act.action === "COMMENT_CREATED";
-      if (filterType === "PROJECT_UPDATED") {
-        return (
-          act.action === "PROJECT_CREATED" ||
-          act.action === "PROJECT_UPDATED" ||
-          act.action === "PROJECT_ARCHIVED"
-        );
-      }
-      if (filterType === "MEMBER_JOINED") {
-        return (
-          act.action === "MEMBER_JOINED" ||
-          act.action === "MEMBER_ROLE_UPDATED" ||
-          act.action === "MEMBER_REMOVED" ||
-          act.action === "TEAM_CREATED"
-        );
-      }
-      return act.action === filterType;
-    });
-  }, [activitiesList, filterType]);
+  const handlePageChange = (nextPage) => {
+    setErrorMessage("");
+    setPageState({ projectId, page: nextPage });
+  };
+
+  const handleRetry = () => {
+    setErrorMessage("");
+    setRetryCount((count) => count + 1);
+  };
 
   /*
    * --------------------------------------------------
@@ -105,7 +228,7 @@ const Activity = () => {
   const activitiesByTeam = useMemo(() => {
     const map = {};
 
-    filteredActivities.forEach((activity) => {
+    activitiesList.forEach((activity) => {
       const teamId =
         activity.team?._id || activity.team?.id || activity.team || "team-workspace";
       const teamName =
@@ -122,7 +245,7 @@ const Activity = () => {
     });
 
     return Object.values(map);
-  }, [filteredActivities]);
+  }, [activitiesList]);
 
   /*
    * --------------------------------------------------
@@ -137,6 +260,8 @@ const Activity = () => {
       case "TASK_ASSIGNED":
         return <CheckCircle2 className="w-4 h-4 text-emerald-600" />;
       case "COMMENT_CREATED":
+      case "COMMENT_UPDATED":
+      case "COMMENT_DELETED":
         return <MessageSquare className="w-4 h-4 text-blue-600" />;
       case "PROJECT_CREATED":
       case "PROJECT_UPDATED":
@@ -147,7 +272,7 @@ const Activity = () => {
       case "MEMBER_ROLE_UPDATED":
         return <UserPlus className="w-4 h-4 text-purple-600" />;
       default:
-        return <ActivityIcon className="w-4 h-4 text-gray-500" />;
+        return <ActivityIcon className="w-4 h-4 text-slate-500" />;
     }
   };
 
@@ -167,62 +292,19 @@ const Activity = () => {
     });
   };
 
-  /*
-   * --------------------------------------------------
-   * Activity description generator
-   * --------------------------------------------------
-   */
-  const formatActivityDescription = (activity) => {
-    const actorName = activity.actor?.name || "A team member";
+  const totalPages = pagination.totalPages || 0;
+  const safePage = totalPages > 0 ? Math.min(currentPage, totalPages) : 1;
+  const totalMatching = pagination.total || 0;
 
-    switch (activity.action) {
-      case "TASK_CREATED":
-        return `${actorName} created a new task`;
-      case "TASK_ASSIGNED":
-        return `${actorName} assigned a task`;
-      case "TASK_UPDATED":
-        return `${actorName} updated a task`;
-      case "TASK_ARCHIVED":
-        return `${actorName} archived a task`;
-      case "PROJECT_CREATED":
-        return `${actorName} created a new project`;
-      case "PROJECT_UPDATED":
-        return `${actorName} updated project details`;
-      case "PROJECT_ARCHIVED":
-        return `${actorName} archived a project`;
-      case "TEAM_CREATED":
-        return `${actorName} created the team`;
-      case "MEMBER_JOINED":
-        return `${actorName} joined the team`;
-      case "MEMBER_ROLE_UPDATED":
-        return `${actorName} updated a member's role`;
-      case "MEMBER_REMOVED":
-        return `${actorName} removed a member from the team`;
-      case "COMMENT_CREATED":
-        return `${actorName} added a comment on a task`;
-      default:
-        return `${actorName} performed an action (${activity.action?.toLowerCase() || ""})`;
-    }
-  };
-
-  /*
-   * --------------------------------------------------
-   * Activity filters
-   * --------------------------------------------------
-   */
-  const activityFilters = [
-    { key: "ALL", label: "All Activities" },
-    { key: "TASK_CREATED", label: "Task Created" },
-    { key: "TASK_UPDATED", label: "Task Updates" },
-    { key: "COMMENT_CREATED", label: "Comments" },
-    { key: "PROJECT_UPDATED", label: "Project Updates" },
-    { key: "MEMBER_JOINED", label: "Team Membership" },
-  ];
-
-  if (loading) {
+  if (loading && !hasLoadedOnce) {
     return (
-      <PageLoader message="Loading workspace activity..." />
-      
+      <PageLoader
+        message={
+          projectId
+            ? "Loading project activity..."
+            : "Loading workspace activity..."
+        }
+      />
     );
   }
 
@@ -230,33 +312,70 @@ const Activity = () => {
     <div className="space-y-6 max-w-4xl mx-auto">
       {/* Header */}
       <PageHeader
-        title="Recent Team Activity"
-        description="Activity across teams you are currently a member of."
+        title={projectId ? "Project Activity" : "Recent Team Activity"}
+        description={
+          projectId
+            ? resolvedProjectName
+              ? `Showing activity history for ${resolvedProjectName}.`
+              : "Showing activity history for the selected project."
+            : "Activity across teams you are currently a member of."
+        }
+        backTo={projectId ? `/projects/${projectId}` : undefined}
+        backLabel={projectId ? "Back to Project" : undefined}
+        badge={
+          projectId ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200">
+              <FolderKanban className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{resolvedProjectName || "Filtered by project"}</span>
+            </span>
+          ) : undefined
+        }
+        actions={
+          projectId ? (
+            <Link
+              to="/activity"
+              onClick={() => {
+                setFilterType("ALL");
+                setErrorMessage("");
+              }}
+              className={getButtonClasses({ variant: "secondary", size: "sm" })}
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Clear project filter</span>
+            </Link>
+          ) : undefined
+        }
       />
 
       {/* Error */}
-      {errorMessage && (
-        <div className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 text-sm font-medium text-rose-800 shadow-xs">
-          <span>{errorMessage}</span>
-        </div>
+      {visibleErrorMessage && (
+        <Alert
+          variant="error"
+          message={visibleErrorMessage}
+          action={
+            <Button type="button" variant="secondary" size="sm" onClick={handleRetry}>
+              Retry
+            </Button>
+          }
+        />
       )}
 
       {/* Filters */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-gray-200">
-        <div className="flex items-center gap-1.5 text-xs text-gray-500 mr-2 shrink-0">
+      <div className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-slate-200">
+        <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500 mr-2 shrink-0">
           <Filter className="w-3.5 h-3.5" />
           <span>Filter:</span>
         </div>
 
-        {activityFilters.map((item) => (
+        {ACTIVITY_CATEGORY_FILTERS.map((item) => (
           <button
             key={item.key}
             type="button"
-            onClick={() => setFilterType(item.key)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+            onClick={() => handleFilterChange(item.key)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
               filterType === item.key
                 ? "bg-indigo-50 text-indigo-700"
-                : "text-gray-500 hover:text-gray-800"
+                : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
             }`}
           >
             {item.label}
@@ -264,12 +383,24 @@ const Activity = () => {
         ))}
       </div>
 
-      {/* No activity */}
-      {activitiesByTeam.length === 0 ? (
+      {/* Loading on filter/page switch */}
+      {loading ? (
+        <PageLoader
+          message={
+            projectId
+              ? "Loading project activity..."
+              : "Loading workspace activity..."
+          }
+        />
+      ) : visibleErrorMessage ? null : activitiesByTeam.length === 0 ? (
         <EmptyState
           icon={ActivityIcon}
           title="No activity recorded"
-          description="There are no activities from your teams matching this filter."
+          description={
+            projectId
+              ? "There are no activities for this project matching this filter."
+              : "There are no activities from your teams matching this filter."
+          }
         />
       ) : (
         <div className="space-y-10">
@@ -283,10 +414,10 @@ const Activity = () => {
                 </div>
 
                 <div>
-                  <h2 className="text-sm font-bold text-gray-900">
+                  <h2 className="text-sm font-bold text-slate-900">
                     {team.name}
                   </h2>
-                  <p className="text-[11px] text-gray-400">
+                  <p className="text-xs text-slate-500">
                     {activities.length}{" "}
                     {activities.length === 1 ? "activity" : "activities"}
                   </p>
@@ -296,7 +427,7 @@ const Activity = () => {
               {/* Team activity timeline */}
               <div className="relative pl-6 sm:pl-8">
                 {/* Timeline line */}
-                <div className="absolute left-3 sm:left-4 top-3 bottom-3 w-0.5 bg-gray-200" />
+                <div className="absolute left-3 sm:left-4 top-3 bottom-3 w-0.5 bg-slate-200" />
 
                 <div className="space-y-5">
                   {activities.map((activity) => {
@@ -309,71 +440,83 @@ const Activity = () => {
                         className="relative flex items-start gap-4"
                       >
                         {/* Timeline node */}
-                        <div className="absolute -left-6 sm:-left-8 flex h-7 w-7 items-center justify-center rounded-full bg-white border border-gray-200 shadow-xs z-10">
+                        <div className="absolute -left-6 sm:-left-8 flex h-7 w-7 items-center justify-center rounded-full bg-white border border-slate-200 shadow-xs z-10">
                           {getActivityIcon(activity.action)}
                         </div>
 
                         {/* Activity card */}
-                        <div className="flex-1 rounded-2xl border border-gray-200 bg-white p-4 shadow-xs hover:border-gray-300 transition">
+                        <div className="flex-1 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs hover:border-slate-300 transition">
                           {/* Actor + date */}
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               {actor && (
                                 <>
                                   <Avatar name={actor.name} size="xs" />
-                                  <span className="text-xs font-bold text-gray-900">
+                                  <span className="text-xs font-bold text-slate-900">
                                     {actor.name}
                                   </span>
                                 </>
                               )}
 
-                              <span className="text-xs text-gray-400">
+                              <span className="text-xs text-slate-400">
                                 &bull;
                               </span>
-                              <span className="text-[11px] text-gray-400">
+                              <span className="text-xs text-slate-500">
                                 {formatDate(activity.createdAt)}
                               </span>
                             </div>
                           </div>
 
                           {/* Activity description */}
-                          <p className="mt-2 text-xs text-gray-800 leading-relaxed">
+                          <p className="mt-2 text-sm text-slate-700 leading-relaxed">
                             {formatActivityDescription(activity)}
                           </p>
 
                           {/* Related entity link */}
-                          {activity.entityId && (
-                            <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center gap-2 flex-wrap">
-                              {activity.entityType === "Task" && (
-                                <Link
-                                  to={`/tasks/${activity.entityId}`}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50/60 border border-indigo-100 text-indigo-700 hover:underline font-medium text-[11px]"
-                                >
-                                  <span>View Task</span>
-                                </Link>
-                              )}
+                          {(() => {
+                            const taskDestination = getActivityTaskDestination(activity);
+                            const hasProjectLink =
+                              activity.entityType === "Project" && Boolean(activity.entityId);
+                            const hasTeamLink =
+                              activity.entityType === "Team" && Boolean(activity.entityId);
 
-                              {activity.entityType === "Project" && (
-                                <Link
-                                  to={`/projects/${activity.entityId}`}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-gray-50 border border-gray-200 text-gray-700 hover:text-indigo-600 hover:border-indigo-200 font-medium text-[11px]"
-                                >
-                                  <FolderKanban className="w-3 h-3 text-gray-400" />
-                                  <span>View Project</span>
-                                </Link>
-                              )}
+                            if (!taskDestination && !hasProjectLink && !hasTeamLink) {
+                              return null;
+                            }
 
-                              {activity.entityType === "Team" && (
-                                <Link
-                                  to="/team"
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-gray-50 border border-gray-200 text-gray-700 hover:text-indigo-600 hover:border-indigo-200 font-medium text-[11px]"
-                                >
-                                  <Users className="w-3 h-3 text-gray-400" />
-                                  <span>View Team</span>
-                                </Link>
-                              )}
-                            </div>
-                          )}
+                            return (
+                              <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center gap-2 flex-wrap">
+                                {taskDestination && (
+                                  <Link
+                                    to={taskDestination}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50/70 border border-indigo-100 text-indigo-700 hover:underline font-medium text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                                  >
+                                    <span>View Task</span>
+                                  </Link>
+                                )}
+
+                                {hasProjectLink && (
+                                  <Link
+                                    to={`/projects/${activity.entityId}`}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-50 border border-slate-200 text-slate-700 hover:text-indigo-600 hover:border-indigo-200 font-medium text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                                  >
+                                    <FolderKanban className="w-3.5 h-3.5 text-slate-400" />
+                                    <span>View Project</span>
+                                  </Link>
+                                )}
+
+                                {hasTeamLink && (
+                                  <Link
+                                    to="/team"
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-50 border border-slate-200 text-slate-700 hover:text-indigo-600 hover:border-indigo-200 font-medium text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                                  >
+                                    <Users className="w-3.5 h-3.5 text-slate-400" />
+                                    <span>View Team</span>
+                                  </Link>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
                     );
@@ -382,6 +525,42 @@ const Activity = () => {
               </div>
             </section>
           ))}
+        </div>
+      )}
+
+      {/* Pagination */}
+      {!visibleErrorMessage && !loading && totalPages > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+          <p className="text-sm text-slate-500">
+            Page {safePage} of {totalPages} ({totalMatching}{" "}
+            {totalMatching === 1 ? "activity" : "activities"})
+          </p>
+
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={loading || safePage <= 1}
+              onClick={() => handlePageChange(Math.max(1, currentPage - 1))}
+              aria-label="Previous page"
+            >
+              <ChevronLeft className="w-4 h-4" />
+              <span>Previous</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={loading || safePage >= totalPages}
+              onClick={() => handlePageChange(Math.min(totalPages, currentPage + 1))}
+              aria-label="Next page"
+            >
+              <span>Next</span>
+              <ChevronRight className="w-4 h-4" />
+            </Button>
+          </div>
         </div>
       )}
     </div>

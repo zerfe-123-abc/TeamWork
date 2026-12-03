@@ -30,6 +30,9 @@ const activitySchema = new mongoose.Schema({
 
 }, {timestamps: { createdAt: true , updatedAt: false}});
 
+activitySchema.index({ team: 1, createdAt: -1, _id: -1 });
+activitySchema.index({ team: 1, entityType: 1, entityId: 1, createdAt: -1, _id: -1 });
+
 const Activity = mongoose.model("Activity", activitySchema);
 
 module.exports = Activity;

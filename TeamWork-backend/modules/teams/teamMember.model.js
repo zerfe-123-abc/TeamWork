@@ -26,6 +26,14 @@ const teamMemberSchema = new mongoose.Schema({
     }
 });
 
+teamMemberSchema.index(
+    { team: 1, user: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { leftAt: { $type: "null" } }
+    }
+);
+
 const TeamMember = mongoose.model("TeamMember", teamMemberSchema);
 
 module.exports = TeamMember;

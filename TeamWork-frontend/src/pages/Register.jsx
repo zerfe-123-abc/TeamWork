@@ -1,7 +1,10 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
-import { Eye, EyeOff, AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { ArrowLeft, ArrowRight, Eye, EyeOff } from "lucide-react";
 import apiClient from "../api/client";
+import Alert from "../components/ui/Alert";
+import Button from "../components/ui/Button";
+import { FIELD_ERROR_CLASSES, LABEL_CLASSES, getInputClasses } from "../utils/uiClasses";
 
 const Register = () => {
   const [formData, setFormData] = useState({
@@ -17,6 +20,19 @@ const Register = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [searchParams] = useSearchParams();
+
+  const urlInviteCode = searchParams.get("code")?.trim() || "";
+  const [storedInviteCode] = useState(
+    () => localStorage.getItem("pendingInviteCode") || ""
+  );
+  const inviteCode = urlInviteCode || storedInviteCode;
+
+  useEffect(() => {
+    if (urlInviteCode) {
+      localStorage.setItem("pendingInviteCode", urlInviteCode);
+    }
+  }, [urlInviteCode]);
 
   function handleChange(e) {
     const { name, value } = e.target;
@@ -110,121 +126,118 @@ const Register = () => {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[#F8FAFC] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
         <div className="flex justify-center">
-          <Link to="/" className="flex items-center gap-2.5 group">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600 text-white font-bold text-lg shadow-sm transition group-hover:bg-indigo-500">
+          <Link
+            to="/"
+            className="flex items-center gap-2.5 group rounded-lg focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+          >
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600 text-white font-bold text-lg shadow-xs transition group-hover:bg-indigo-700">
               TF
             </div>
-            <span className="text-2xl font-bold text-gray-900 tracking-tight">TeamFlow</span>
+            <span className="text-2xl font-bold text-slate-900 tracking-tight">TeamFlow</span>
           </Link>
         </div>
-        <h1 className="mt-4 text-center text-2xl font-bold tracking-tight text-gray-900">
+        <h1 className="mt-4 text-center text-2xl font-bold tracking-tight text-slate-900">
           Create your account
         </h1>
-        <p className="mt-1 text-center text-sm text-gray-500">
+        <p className="mt-1 text-center text-sm text-slate-600">
           Get started with your team workspace today.
         </p>
       </div>
 
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-white py-8 px-6 shadow-sm border border-gray-200 rounded-2xl sm:px-10 space-y-6">
+        <div className="bg-white py-8 px-6 shadow-xs border border-slate-200 rounded-2xl sm:px-10 space-y-6">
+          {inviteCode && (
+            <Alert variant="info" className="text-xs">
+              Create an account using your invited email address, then sign in to join the team.
+            </Alert>
+          )}
           {/* Success Banner */}
           {successMessage && (
-            <div
-              role="status"
-              className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800"
-            >
-              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 mt-0.5" />
-              <div className="flex-1">
-                <p className="font-semibold text-emerald-900">Registration Successful</p>
-                <p className="mt-0.5 text-emerald-700">{successMessage}</p>
-                <div className="mt-2.5">
-                  <Link
-                    to="/login"
-                    className="inline-flex items-center text-xs font-semibold text-indigo-700 hover:text-indigo-900 transition"
-                  >
-                    Proceed to Sign in &rarr;
-                  </Link>
-                </div>
+            <Alert variant="success" title="Registration Successful">
+              <p>{successMessage}</p>
+              <div className="mt-2.5">
+                <Link
+                  to={inviteCode ? `/login?code=${encodeURIComponent(inviteCode)}` : "/login"}
+                  className="inline-flex items-center gap-1 rounded text-xs font-semibold text-indigo-700 hover:text-indigo-900 transition focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                >
+                  <span>Proceed to Sign in</span>
+                  <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                </Link>
               </div>
-            </div>
+            </Alert>
           )}
 
           {/* Error Banner */}
           {errorMessage && (
-            <div
-              role="alert"
-              className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800"
-            >
-              <AlertCircle className="h-5 w-5 shrink-0 text-red-500 mt-0.5" />
-              <div className="flex-1">
-                <p className="font-semibold text-red-900">Action Required</p>
-                <p className="mt-0.5 text-red-700">{errorMessage}</p>
-              </div>
-            </div>
+            <Alert variant="error" title="Action Required" message={errorMessage} />
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             {/* Name */}
             <div>
-              <label htmlFor="name" className="block text-sm font-medium text-gray-700">
+              <label htmlFor="name" className={LABEL_CLASSES}>
                 Full Name
               </label>
-              <div className="mt-1">
-                <input
-                  id="name"
-                  type="text"
-                  name="name"
-                  value={formData.name}
-                  onChange={handleChange}
-                  placeholder="Alex Morgan"
-                  autoComplete="name"
-                  required
-                  className={`block w-full rounded-lg border px-3.5 py-2.5 text-sm text-gray-900 placeholder-gray-400 shadow-xs transition focus:outline-none focus:ring-2 ${fieldErrors.name
-                    ? "border-red-300 focus:border-red-500 focus:ring-red-500/20"
-                    : "border-gray-300 focus:border-indigo-600 focus:ring-indigo-500/20"
-                    }`}
-                />
-              </div>
+              <input
+                id="name"
+                type="text"
+                name="name"
+                value={formData.name}
+                onChange={handleChange}
+                placeholder="Rahel Gedefaw"
+                autoComplete="name"
+                required
+                aria-invalid={fieldErrors.name ? "true" : undefined}
+                aria-describedby={fieldErrors.name ? "register-name-error" : undefined}
+                className={getInputClasses({
+                  hasError: Boolean(fieldErrors.name),
+                  className: "py-2.5",
+                })}
+              />
               {fieldErrors.name && (
-                <p className="mt-1 text-xs text-red-600">{fieldErrors.name}</p>
+                <p id="register-name-error" role="alert" className={FIELD_ERROR_CLASSES}>
+                  {fieldErrors.name}
+                </p>
               )}
             </div>
 
             {/* Email */}
             <div>
-              <label htmlFor="email" className="block text-sm font-medium text-gray-700">
+              <label htmlFor="email" className={LABEL_CLASSES}>
                 Email Address
               </label>
-              <div className="mt-1">
-                <input
-                  id="email"
-                  type="email"
-                  name="email"
-                  value={formData.email}
-                  onChange={handleChange}
-                  placeholder="alex@example.com"
-                  autoComplete="email"
-                  required
-                  className={`block w-full rounded-lg border px-3.5 py-2.5 text-sm text-gray-900 placeholder-gray-400 shadow-xs transition focus:outline-none focus:ring-2 ${fieldErrors.email
-                    ? "border-red-300 focus:border-red-500 focus:ring-red-500/20"
-                    : "border-gray-300 focus:border-indigo-600 focus:ring-indigo-500/20"
-                    }`}
-                />
-              </div>
+              <input
+                id="email"
+                type="email"
+                name="email"
+                value={formData.email}
+                onChange={handleChange}
+                placeholder="you@example.com"
+                autoComplete="email"
+                required
+                aria-invalid={fieldErrors.email ? "true" : undefined}
+                aria-describedby={fieldErrors.email ? "register-email-error" : undefined}
+                className={getInputClasses({
+                  hasError: Boolean(fieldErrors.email),
+                  className: "py-2.5",
+                })}
+              />
               {fieldErrors.email && (
-                <p className="mt-1 text-xs text-red-600">{fieldErrors.email}</p>
+                <p id="register-email-error" role="alert" className={FIELD_ERROR_CLASSES}>
+                  {fieldErrors.email}
+                </p>
               )}
             </div>
 
             {/* Password */}
             <div>
-              <label htmlFor="password" className="block text-sm font-medium text-gray-700">
+              <label htmlFor="password" className={LABEL_CLASSES}>
                 Password
               </label>
-              <div className="relative mt-1">
+              <div className="relative">
                 <input
                   id="password"
                   type={showPassword ? "text" : "password"}
@@ -234,35 +247,39 @@ const Register = () => {
                   placeholder="••••••••"
                   autoComplete="new-password"
                   required
-                  className={`block w-full rounded-lg border px-3.5 py-2.5 pr-10 text-sm text-gray-900 placeholder-gray-400 shadow-xs transition focus:outline-none focus:ring-2 ${fieldErrors.password
-                    ? "border-red-300 focus:border-red-500 focus:ring-red-500/20"
-                    : "border-gray-300 focus:border-indigo-600 focus:ring-indigo-500/20"
-                    }`}
+                  aria-invalid={fieldErrors.password ? "true" : undefined}
+                  aria-describedby={fieldErrors.password ? "register-password-error" : undefined}
+                  className={getInputClasses({
+                    hasError: Boolean(fieldErrors.password),
+                    className: "py-2.5 pr-10",
+                  })}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-gray-600 focus:outline-none"
+                  className="absolute inset-y-0 right-0 flex items-center rounded-r-lg px-3 text-slate-400 hover:text-slate-600 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600 cursor-pointer"
                   aria-label={showPassword ? "Hide password" : "Show password"}
                 >
                   {showPassword ? (
-                    <EyeOff className="h-4 w-4" />
+                    <EyeOff className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                   ) : (
-                    <Eye className="h-4 w-4" />
+                    <Eye className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                   )}
                 </button>
               </div>
               {fieldErrors.password && (
-                <p className="mt-1 text-xs text-red-600">{fieldErrors.password}</p>
+                <p id="register-password-error" role="alert" className={FIELD_ERROR_CLASSES}>
+                  {fieldErrors.password}
+                </p>
               )}
             </div>
 
             {/* Confirm Password */}
             <div>
-              <label htmlFor="confirmPassword" className="block text-sm font-medium text-gray-700">
+              <label htmlFor="confirmPassword" className={LABEL_CLASSES}>
                 Confirm Password
               </label>
-              <div className="relative mt-1">
+              <div className="relative">
                 <input
                   id="confirmPassword"
                   type={showConfirmPassword ? "text" : "password"}
@@ -272,53 +289,55 @@ const Register = () => {
                   placeholder="••••••••"
                   autoComplete="new-password"
                   required
-                  className={`block w-full rounded-lg border px-3.5 py-2.5 pr-10 text-sm text-gray-900 placeholder-gray-400 shadow-xs transition focus:outline-none focus:ring-2 ${fieldErrors.confirmPassword
-                    ? "border-red-300 focus:border-red-500 focus:ring-red-500/20"
-                    : "border-gray-300 focus:border-indigo-600 focus:ring-indigo-500/20"
-                    }`}
+                  aria-invalid={fieldErrors.confirmPassword ? "true" : undefined}
+                  aria-describedby={
+                    fieldErrors.confirmPassword ? "register-confirm-error" : undefined
+                  }
+                  className={getInputClasses({
+                    hasError: Boolean(fieldErrors.confirmPassword),
+                    className: "py-2.5 pr-10",
+                  })}
                 />
                 <button
                   type="button"
                   onClick={() => setShowConfirmPassword((prev) => !prev)}
-                  className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-gray-600 focus:outline-none"
+                  className="absolute inset-y-0 right-0 flex items-center rounded-r-lg px-3 text-slate-400 hover:text-slate-600 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600 cursor-pointer"
                   aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
                 >
                   {showConfirmPassword ? (
-                    <EyeOff className="h-4 w-4" />
+                    <EyeOff className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                   ) : (
-                    <Eye className="h-4 w-4" />
+                    <Eye className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                   )}
                 </button>
               </div>
               {fieldErrors.confirmPassword && (
-                <p className="mt-1 text-xs text-red-600">{fieldErrors.confirmPassword}</p>
+                <p id="register-confirm-error" role="alert" className={FIELD_ERROR_CLASSES}>
+                  {fieldErrors.confirmPassword}
+                </p>
               )}
             </div>
 
             <div className="pt-2">
-              <button
+              <Button
                 type="submit"
-                disabled={isSubmitting}
-                className="w-full flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 transition disabled:opacity-60 cursor-pointer"
+                variant="primary"
+                size="lg"
+                loading={isSubmitting}
+                loadingText="Creating account..."
+                className="w-full"
               >
-                {isSubmitting ? (
-                  <span className="flex items-center gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin text-white" />
-                    Creating account...
-                  </span>
-                ) : (
-                  "Create Account"
-                )}
-              </button>
+                Create Account
+              </Button>
             </div>
           </form>
 
-          <div className="border-t border-gray-200 pt-5 text-center text-sm text-gray-500 space-y-3">
+          <div className="border-t border-slate-200 pt-5 text-center text-sm text-slate-600 space-y-3">
             <p>
               Already have an account?{" "}
               <Link
-                to="/login"
-                className="font-semibold text-indigo-600 hover:text-indigo-500 transition"
+                to={inviteCode ? `/login?code=${encodeURIComponent(inviteCode)}` : "/login"}
+                className="rounded font-semibold text-indigo-600 hover:text-indigo-700 transition focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
               >
                 Sign in
               </Link>
@@ -326,9 +345,10 @@ const Register = () => {
             <div>
               <Link
                 to="/"
-                className="text-xs text-gray-500 hover:text-gray-800 transition inline-flex items-center gap-1"
+                className="rounded text-xs font-medium text-slate-500 hover:text-slate-800 transition inline-flex items-center gap-1 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
               >
-                &larr; Back to App Dashboard
+                <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                <span>Back to Home</span>
               </Link>
             </div>
           </div>

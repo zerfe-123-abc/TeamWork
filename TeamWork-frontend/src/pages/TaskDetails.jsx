@@ -1,24 +1,28 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
   useParams,
   Link,
   useNavigate,
-  useLocation,
 } from "react-router-dom";
 import {
   Calendar,
   MessageSquare,
   Send,
   Archive,
-  CheckCircle2,
   FolderKanban,
   User,
   AlertCircle,
   Users,
   Trash2,
+  Edit,
 } from "lucide-react";
 import apiClient from "../api/client";
+import { useAuth } from "../context/useAuth";
+import { useToast } from "../context/useToast";
+import { getInputClasses } from "../utils/uiClasses";
 
+import Alert from "../components/ui/Alert";
+import Button from "../components/ui/Button";
 import PageHeader from "../components/ui/PageHeader";
 import PageLoader from "../components/ui/PageLoader";
 import StatusBadge from "../components/ui/StatusBadge";
@@ -26,32 +30,8 @@ import PriorityBadge from "../components/ui/PriorityBadge";
 import Avatar from "../components/ui/Avatar";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
 import EmptyState from "../components/ui/EmptyState";
-
-const avatarColors = [
-  "bg-indigo-100 text-indigo-700",
-  "bg-emerald-100 text-emerald-700",
-  "bg-amber-100 text-amber-700",
-  "bg-rose-100 text-rose-700",
-  "bg-sky-100 text-sky-700",
-];
-
-const getInitials = (name = "") => {
-  return name
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => word[0].toUpperCase())
-    .join("") || "U";
-};
-
-const getAvatarColor = (userId = "") => {
-  const str = userId ? userId.toString() : "user";
-  const index = str
-    .split("")
-    .reduce((sum, char) => sum + char.charCodeAt(0), 0);
-
-  return avatarColors[index % avatarColors.length];
-};
+import Modal from "../components/ui/Modal";
+import TaskForm from "../components/TaskForm";
 
 const formatDate = (date) => {
   if (!date) return "No date";
@@ -89,34 +69,29 @@ const isOverdue = (date, status) => {
 const TaskDetails = () => {
   const { taskId } = useParams();
   const navigate = useNavigate();
-  const location = useLocation();
 
-  const [task, setTask] = useState(location.state?.task || null);
+  const [task, setTask] = useState(null);
   const [comments, setComments] = useState([]);
-  const [currentUser, setCurrentUser] = useState(null);
+  const { user: currentUser } = useAuth();
   const [team, setTeam] = useState(null);
+  const [teamMembers, setTeamMembers] = useState([]);
 
   const [commentInput, setCommentInput] = useState("");
   const [editingCommentId, setEditingCommentId] = useState(null);
   const [editCommentText, setEditCommentText] = useState("");
 
   const [isArchiveDialogOpen, setIsArchiveDialogOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState("");
-  const [loading, setLoading] = useState(!location.state?.task);
-  const [notFound, setNotFound] = useState(false);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editModalError, setEditModalError] = useState("");
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [isUpdatingTask, setIsUpdatingTask] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [teamInfoError, setTeamInfoError] = useState("");
+  const { showToast } = useToast();
 
   // -------------------------------------------------------
-  // Toast
-  // -------------------------------------------------------
-  const showToast = (message) => {
-    setToastMessage(message);
-    setTimeout(() => {
-      setToastMessage("");
-    }, 3500);
-  };
-
-  // -------------------------------------------------------
-  // Load Task, Comments, and Current User
+  // Load Task, Comments, Team, and Team Members from backend
   // -------------------------------------------------------
   useEffect(() => {
     let isMounted = true;
@@ -124,48 +99,98 @@ const TaskDetails = () => {
     const loadTaskData = async () => {
       try {
         setLoading(true);
-        setNotFound(false);
+        setLoadError(null);
+        setTeamInfoError("");
+        setTeam(null);
+        setTeamMembers([]);
 
-        const [meRes, taskRes, commentsRes] = await Promise.allSettled([
-          apiClient.get("/auth/me"),
+        const [taskRes, commentsRes] = await Promise.allSettled([
           apiClient.get(`/tasks/${taskId}`),
           apiClient.get(`/comments/${taskId}`),
         ]);
 
         if (!isMounted) return;
 
-        if (meRes.status === "fulfilled" && meRes.value?.data?.user) {
-          setCurrentUser(meRes.value.data.user);
-        }
-
         if (taskRes.status === "fulfilled") {
           const taskData = taskRes.value?.data?.task ?? taskRes.value?.data;
           setTask(taskData);
 
-          // If project team is an ID or populated object
-          const teamInfo = taskData?.project?.team;
-          if (teamInfo && typeof teamInfo === "object" && teamInfo.name) {
-            setTeam(teamInfo);
-          } else if (teamInfo) {
-            apiClient
-              .get(`/teams/${teamInfo}`)
-              .then((res) => {
-                if (isMounted) setTeam(res.data?.team || res.data);
-              })
-              .catch(() => { });
+          const teamRef = taskData?.project?.team;
+          const teamId =
+            typeof teamRef === "object" && teamRef !== null
+              ? teamRef._id || teamRef.id
+              : teamRef;
+
+          let resolvedTeam = null;
+          if (teamRef && typeof teamRef === "object" && teamRef.archivedAt !== undefined) {
+            resolvedTeam = teamRef;
+            setTeam(teamRef);
+          }
+
+          if (teamId) {
+            const needTeamFetch = !(teamRef && typeof teamRef === "object" && teamRef.archivedAt !== undefined);
+            const [membersRes, teamRes] = await Promise.allSettled([
+              apiClient.get(`/teams/${teamId}/members`),
+              needTeamFetch ? apiClient.get(`/teams/${teamId}`) : Promise.resolve(null),
+            ]);
+
+            if (!isMounted) return;
+
+            const teamFailures = [];
+
+            if (membersRes.status === "fulfilled") {
+              const membersData = membersRes.value?.data?.members ?? membersRes.value?.data ?? [];
+              setTeamMembers(Array.isArray(membersData) ? membersData : []);
+            } else {
+              setTeamMembers([]);
+              teamFailures.push(membersRes.reason?.message || "Failed to load team members.");
+            }
+
+            if (needTeamFetch) {
+              if (teamRes.status === "fulfilled" && teamRes.value) {
+                resolvedTeam = teamRes.value.data?.team || teamRes.value.data || null;
+                setTeam(resolvedTeam);
+              } else {
+                setTeam(null);
+                teamFailures.push(teamRes.reason?.message || "Failed to load team status.");
+              }
+            }
+
+            if (teamFailures.length > 0 || !resolvedTeam) {
+              setTeamInfoError(
+                `${teamFailures.join(" • ") || "Team details are unavailable."} Actions and comments are disabled in read-only mode.`
+              );
+            }
+          } else {
+            setTeamInfoError("Team information is unavailable. Actions and comments are disabled in read-only mode.");
           }
         } else {
-          setNotFound(true);
+          setTask(null);
+          setLoadError({
+            status: taskRes.reason?.status || null,
+            message: taskRes.reason?.message || "Failed to load task details.",
+          });
         }
 
         if (commentsRes.status === "fulfilled") {
           const commentsData =
             commentsRes.value?.data?.comments ?? commentsRes.value?.data ?? [];
           setComments(Array.isArray(commentsData) ? commentsData : []);
+        } else if (taskRes.status === "fulfilled") {
+          setComments([]);
+          showToast(
+            "error",
+            commentsRes.reason?.message || "Failed to load comments."
+          );
         }
       } catch (err) {
         console.error("Failed to load task details:", err);
-        if (isMounted) setNotFound(true);
+        if (isMounted) {
+          setLoadError({
+            status: err.status || null,
+            message: err.message || "Failed to load task details.",
+          });
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -175,18 +200,133 @@ const TaskDetails = () => {
     return () => {
       isMounted = false;
     };
-  }, [taskId]);
+  }, [taskId, showToast]);
+
+  const activeTeamMembers = useMemo(() => {
+    return teamMembers
+      .filter((member) => member.leftAt === null)
+      .map((member) => {
+        const userObj =
+          typeof member.user === "object" && member.user !== null
+            ? member.user
+            : { _id: member.user, name: "Team Member", email: "" };
+        return {
+          ...member,
+          user: {
+            id: userObj._id || userObj.id,
+            name: userObj.name || "Team Member",
+            email: userObj.email || "",
+          },
+        };
+      });
+  }, [teamMembers]);
+
+  const currentUserId = currentUser?.id || currentUser?._id;
+
+  const currentUserMembership = useMemo(() => {
+    if (!currentUserId) return null;
+    return teamMembers.find((member) => {
+      const memberUserId = member.user?._id || member.user?.id || member.user;
+      return (
+        memberUserId?.toString() === currentUserId.toString() &&
+        member.leftAt === null
+      );
+    });
+  }, [teamMembers, currentUserId]);
+
+  const isTaskArchived = Boolean(task?.archivedAt);
+  const isProjectArchived = Boolean(
+    typeof task?.project === "object" && task?.project !== null && task.project.archivedAt
+  );
+  const isTeamArchived = Boolean(team?.archivedAt);
+  const isReadOnly = isTaskArchived || isProjectArchived || isTeamArchived;
+
+  const isTeamAdminOrOwner =
+    Boolean(currentUserMembership) &&
+    ["OWNER", "ADMIN"].includes(currentUserMembership.role);
+
+  const creatorId = task?.createdBy?._id || task?.createdBy?.id || task?.createdBy;
+  const assigneeId = task?.assignedTo?._id || task?.assignedTo?.id || task?.assignedTo;
+
+  const hasVerifiedMembership = Boolean(team && currentUserMembership) && !teamInfoError;
+
+  const canEditTask =
+    hasVerifiedMembership &&
+    !isReadOnly &&
+    (
+      isTeamAdminOrOwner ||
+      (Boolean(currentUserId) &&
+        (creatorId?.toString() === currentUserId.toString() ||
+          assigneeId?.toString() === currentUserId.toString()))
+    );
+
+  const canUpdateStatusPriority = canEditTask;
+  const canArchiveTask = hasVerifiedMembership && isTeamAdminOrOwner && !isReadOnly;
+  const canComment = hasVerifiedMembership && !isReadOnly;
+
+  // -------------------------------------------------------
+  // Edit Task Modal submit
+  // -------------------------------------------------------
+  const handleUpdateTask = async (payload) => {
+    if (!canEditTask || !task) return;
+
+    const initialAssigneeId = assigneeId ? assigneeId.toString() : "";
+    const submittedAssigneeId = payload.assignedTo ? payload.assignedTo.toString() : "";
+    const assigneeIsActive =
+      !submittedAssigneeId ||
+      activeTeamMembers.some((m) => m.user.id.toString() === submittedAssigneeId);
+
+    const patchBody = {
+      name: payload.name,
+      description: payload.description,
+      status: payload.status,
+      priority: payload.priority,
+      dueDate: payload.dueDate,
+    };
+    if (submittedAssigneeId !== initialAssigneeId || assigneeIsActive) {
+      patchBody.assignedTo = payload.assignedTo;
+    }
+
+    try {
+      setIsSavingEdit(true);
+      setEditModalError("");
+
+      const res = await apiClient.patch(`/tasks/${taskId}`, patchBody);
+      const updatedTask = res.data?.updatedTask ?? res.data?.task ?? res.data;
+
+      setTask((prev) => ({
+        ...prev,
+        ...updatedTask,
+      }));
+      setIsEditModalOpen(false);
+      setEditModalError("");
+      showToast("success", "Task updated successfully.");
+    } catch (err) {
+      setEditModalError(err.message || "Failed to update task.");
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   // -------------------------------------------------------
   // Status change
   // -------------------------------------------------------
   const handleStatusChange = async (newStatus) => {
+    if (!canUpdateStatusPriority || !task || newStatus === task.status) return;
+
     try {
-      setTask((prev) => ({ ...prev, status: newStatus }));
-      await apiClient.patch(`/tasks/${taskId}`, { status: newStatus });
-      showToast(`Task status updated to ${newStatus}.`);
+      setIsUpdatingTask(true);
+      const res = await apiClient.patch(`/tasks/${taskId}`, { status: newStatus });
+      const updatedTask = res.data?.updatedTask ?? res.data?.task;
+      setTask((prev) => ({
+        ...prev,
+        ...(updatedTask ? { status: updatedTask.status } : { status: newStatus }),
+      }));
+      showToast("success", `Task status updated to ${newStatus}.`);
     } catch (err) {
-      showToast(err.message || "Failed to update status.");
+      showToast("error", err.message || "Failed to update status.");
+    } finally {
+      setIsUpdatingTask(false);
     }
   };
 
@@ -194,12 +334,21 @@ const TaskDetails = () => {
   // Priority change
   // -------------------------------------------------------
   const handlePriorityChange = async (newPriority) => {
+    if (!canUpdateStatusPriority || !task || newPriority === task.priority) return;
+
     try {
-      setTask((prev) => ({ ...prev, priority: newPriority }));
-      await apiClient.patch(`/tasks/${taskId}`, { priority: newPriority });
-      showToast(`Task priority updated to ${newPriority}.`);
+      setIsUpdatingTask(true);
+      const res = await apiClient.patch(`/tasks/${taskId}`, { priority: newPriority });
+      const updatedTask = res.data?.updatedTask ?? res.data?.task;
+      setTask((prev) => ({
+        ...prev,
+        ...(updatedTask ? { priority: updatedTask.priority } : { priority: newPriority }),
+      }));
+      showToast("success", `Task priority updated to ${newPriority}.`);
     } catch (err) {
-      showToast(err.message || "Failed to update priority.");
+      showToast("error", err.message || "Failed to update priority.");
+    } finally {
+      setIsUpdatingTask(false);
     }
   };
 
@@ -208,6 +357,8 @@ const TaskDetails = () => {
   // -------------------------------------------------------
   const handleAddComment = async (e) => {
     e.preventDefault();
+    if (!canComment) return;
+
     const text = commentInput.trim();
     if (!text) return;
 
@@ -215,18 +366,23 @@ const TaskDetails = () => {
       const res = await apiClient.post("/comments", { taskId, text });
       const createdComment = res.data?.comment || res.data;
 
-      // Ensure author details are present on the new comment
+      // Preserve backend-populated author ({ _id, name, email }) with fallback
+      const resolvedAuthor =
+        typeof createdComment?.author === "object" && createdComment.author !== null
+          ? createdComment.author
+          : currentUser || createdComment?.author;
+
       const commentWithAuthor = {
         ...createdComment,
         id: createdComment._id || createdComment.id,
-        author: currentUser || createdComment.author,
+        author: resolvedAuthor,
       };
 
       setComments((prev) => [...prev, commentWithAuthor]);
       setCommentInput("");
-      showToast("Comment posted.");
+      showToast("success", "Comment posted.");
     } catch (err) {
-      showToast(err.message || "Failed to post comment.");
+      showToast("error", err.message || "Failed to post comment.");
     }
   };
 
@@ -234,18 +390,22 @@ const TaskDetails = () => {
   // Delete comment
   // -------------------------------------------------------
   const handleDeleteComment = async (commentId) => {
+    if (!canComment) return;
+
     try {
       await apiClient.delete(`/comments/${commentId}`);
       setComments((prev) =>
         prev.filter((comment) => (comment._id || comment.id) !== commentId)
       );
-      showToast("Comment deleted.");
+      showToast("success", "Comment deleted.");
     } catch (err) {
-      showToast(err.message || "Failed to delete comment.");
+      showToast("error", err.message || "Failed to delete comment.");
     }
   };
 
   const handleEditComment = async (commentId) => {
+    if (!canComment) return;
+
     const text = editCommentText.trim();
 
     if (!text) return;
@@ -259,23 +419,28 @@ const TaskDetails = () => {
         res.data?.updatedComment || res.data?.comment || res.data;
 
       setComments((prev) =>
-        prev.map((comment) =>
-          (comment._id || comment.id) === commentId
-            ? {
-              ...comment,
-              ...updatedComment,
-              text,
-            }
-            : comment
-        )
+        prev.map((comment) => {
+          if ((comment._id || comment.id) !== commentId) return comment;
+          const resolvedAuthor =
+            typeof updatedComment?.author === "object" && updatedComment.author !== null
+              ? updatedComment.author
+              : comment.author;
+
+          return {
+            ...comment,
+            ...updatedComment,
+            author: resolvedAuthor,
+            text: updatedComment?.text ?? text,
+          };
+        })
       );
 
       setEditingCommentId(null);
       setEditCommentText("");
 
-      showToast("Comment updated.");
+      showToast("success", "Comment updated.");
     } catch (err) {
-      showToast(err.message || "Failed to update comment.");
+      showToast("error", err.message || "Failed to update comment.");
     }
   };
 
@@ -283,16 +448,18 @@ const TaskDetails = () => {
   // Archive task
   // -------------------------------------------------------
   const handleArchiveTask = async () => {
+    if (isReadOnly) return;
+
     try {
       await apiClient.delete(`/tasks/${taskId}`);
       setIsArchiveDialogOpen(false);
-      showToast(`Task "${task?.name}" archived.`);
+      showToast("success", `Task "${task?.name}" archived.`);
 
       setTimeout(() => {
         navigate("/tasks");
       }, 1000);
     } catch (err) {
-      showToast(err.message || "Failed to archive task.");
+      showToast("error", err.message || "Failed to archive task.");
     }
   };
 
@@ -302,13 +469,28 @@ const TaskDetails = () => {
     );
   }
 
-  if (notFound || !task) {
+  if (loadError || !task) {
+    const isForbidden = loadError?.status === 403;
+    const isNotFound = loadError?.status === 404 || !loadError;
+
     return (
       <div className="mx-auto max-w-4xl py-12">
         <EmptyState
           icon={AlertCircle}
-          title="Task Not Found"
-          description={`No task with identifier "${taskId}" exists in TeamFlow.`}
+          title={
+            isForbidden
+              ? "Access Denied"
+              : isNotFound
+                ? "Task Not Found"
+                : "Unable to Load Task"
+          }
+          description={
+            isForbidden
+              ? loadError.message || "You do not have permission to view this task."
+              : isNotFound
+                ? loadError?.message || `No task with identifier "${taskId}" exists in TeamFlow.`
+                : loadError.message
+          }
           actionLabel="Back to Tasks"
           onAction={() => navigate("/tasks")}
         />
@@ -335,14 +517,6 @@ const TaskDetails = () => {
 
   return (
     <div className="mx-auto max-w-7xl space-y-6">
-      {/* TOAST */}
-      {toastMessage && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-sm font-medium text-emerald-800 shadow-xs">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
-
       {/* HEADER */}
       <PageHeader
         title={task.name}
@@ -360,31 +534,64 @@ const TaskDetails = () => {
           </div>
         }
         actions={
-          <button
-            type="button"
-            onClick={() => setIsArchiveDialogOpen(true)}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-700 transition hover:bg-gray-50"
-          >
-            <Archive className="h-3.5 w-3.5 text-gray-500" />
-            <span>Archive Task</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canEditTask && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setEditModalError("");
+                  setIsEditModalOpen(true);
+                }}
+              >
+                <Edit className="h-3.5 w-3.5 text-slate-500" />
+                <span>Edit Task</span>
+              </Button>
+            )}
+            {canArchiveTask && (
+              <Button
+                type="button"
+                variant="destructiveOutline"
+                size="sm"
+                onClick={() => setIsArchiveDialogOpen(true)}
+              >
+                <Archive className="h-3.5 w-3.5" />
+                <span>Archive Task</span>
+              </Button>
+            )}
+          </div>
         }
       />
+
+      {teamInfoError && (
+        <Alert variant="warning" message={teamInfoError} />
+      )}
+
+      {isReadOnly && (
+        <Alert variant="warning">
+          {isTeamArchived
+            ? "This task belongs to an archived team and is read-only. Task details and comments remain visible, while editing, status, priority, archiving, and comment edits are disabled."
+            : isProjectArchived
+              ? "This task belongs to an archived project and is read-only. Task details and comments remain visible, while editing, status, priority, archiving, and comment edits are disabled until the project is restored."
+              : "This task is archived and read-only."}
+        </Alert>
+      )}
 
       {/* TEAM / PROJECT CONTEXT */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* Team */}
-        <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-xs">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
               <Users className="h-4 w-4" />
             </div>
 
             <div className="min-w-0">
-              <p className="text-[11px] font-medium uppercase tracking-wide text-gray-400">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                 Team
               </p>
-              <p className="truncate text-sm font-semibold text-gray-900">
+              <p className="truncate text-sm font-semibold text-slate-900">
                 {team?.name || (typeof project?.team === "object" && project.team?.name) || "Team workspace"}
               </p>
             </div>
@@ -392,26 +599,26 @@ const TaskDetails = () => {
         </div>
 
         {/* Project */}
-        <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-xs">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
               <FolderKanban className="h-4 w-4" />
             </div>
 
             <div className="min-w-0">
-              <p className="text-[11px] font-medium uppercase tracking-wide text-gray-400">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                 Project
               </p>
 
               {project ? (
                 <Link
                   to={`/projects/${project._id || project.id}`}
-                  className="block truncate text-sm font-semibold text-indigo-700 hover:text-indigo-900"
+                  className="block truncate rounded-sm text-sm font-semibold text-indigo-600 hover:text-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
                 >
                   {project.name}
                 </Link>
               ) : (
-                <p className="text-sm text-gray-400">No project</p>
+                <p className="text-sm text-slate-500">No project</p>
               )}
             </div>
           </div>
@@ -423,28 +630,28 @@ const TaskDetails = () => {
         {/* MAIN CONTENT */}
         <div className="space-y-6 lg:col-span-2">
           {/* Description */}
-          <div className="space-y-3 rounded-2xl border border-gray-200 bg-white p-6 shadow-xs">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-gray-900">
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
               Task Description
             </h3>
 
             {task.description ? (
-              <p className="whitespace-pre-line text-xs leading-relaxed text-gray-700">
+              <p className="whitespace-pre-line text-sm leading-relaxed text-slate-700">
                 {task.description}
               </p>
             ) : (
-              <p className="text-xs italic text-gray-400">
+              <p className="text-sm italic text-slate-500">
                 No description provided.
               </p>
             )}
           </div>
 
           {/* Discussion */}
-          <div className="space-y-4 rounded-2xl border border-gray-200 bg-white p-6 shadow-xs">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+          <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
                 <MessageSquare className="h-4 w-4 text-indigo-600" />
-                <h3 className="text-sm font-bold text-gray-900">
+                <h3 className="text-sm font-bold text-slate-900">
                   Discussion ({comments.length})
                 </h3>
               </div>
@@ -453,7 +660,7 @@ const TaskDetails = () => {
             {/* Comment list */}
             <div className="space-y-3">
               {comments.length === 0 ? (
-                <p className="py-4 text-center text-xs text-gray-400">
+                <p className="py-4 text-center text-xs text-slate-500">
                   No comments yet. Start the conversation below.
                 </p>
               ) : (
@@ -476,27 +683,26 @@ const TaskDetails = () => {
                     return (
                       <div
                         key={cId}
-                        className="flex items-start gap-3 rounded-xl border border-gray-100 bg-gray-50/70 p-3.5"
+                        className="flex items-start gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
                       >
                         <Avatar
                           name={authorObj.name || "User"}
-                          initials={getInitials(authorObj.name || "U")}
-                          badgeColor={getAvatarColor(commentAuthorId)}
+                          colorKey={commentAuthorId || authorObj.name}
                           size="sm"
                         />
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-start justify-between gap-3">
-                            <span className="text-xs font-bold text-gray-900">
+                            <span className="text-xs font-bold text-slate-900">
                               {authorObj.name || "User"}
                             </span>
 
                             <div className="flex items-center gap-2">
-                              <span className="text-[11px] text-gray-400">
+                              <span className="text-xs text-slate-500">
                                 {formatDateTime(comment.createdAt)}
                               </span>
 
-                              {isOwnComment && (
+                              {isOwnComment && canComment && (
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
@@ -504,7 +710,7 @@ const TaskDetails = () => {
                                       setEditingCommentId(cId);
                                       setEditCommentText(comment.text);
                                     }}
-                                    className="cursor-pointer p-0.5 text-[11px] font-medium text-gray-400 transition hover:text-indigo-600"
+                                    className="cursor-pointer rounded-md px-1.5 py-0.5 text-xs font-medium text-slate-500 transition hover:bg-slate-200/70 hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
                                     title="Edit comment"
                                   >
                                     Edit
@@ -513,7 +719,8 @@ const TaskDetails = () => {
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteComment(cId)}
-                                    className="cursor-pointer p-0.5 text-gray-400 transition hover:text-red-500"
+                                    aria-label="Delete comment"
+                                    className="cursor-pointer rounded-md p-1 text-slate-400 transition hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
                                     title="Delete comment"
                                   >
                                     <Trash2 size={13} />
@@ -523,39 +730,44 @@ const TaskDetails = () => {
                             </div>
                           </div>
 
-                          {editingCommentId === cId ? (
+                          {editingCommentId === cId && canComment ? (
                             <div className="mt-2 space-y-2">
                               <textarea
                                 rows={3}
+                                aria-label="Edit comment"
                                 value={editCommentText}
                                 onChange={(e) => setEditCommentText(e.target.value)}
-                                className="w-full rounded-lg border border-indigo-200 p-2.5 text-xs text-gray-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+                                className={getInputClasses({
+                                  className: "resize-none border-indigo-200 text-sm",
+                                })}
                               />
 
                               <div className="flex justify-end gap-2">
-                                <button
+                                <Button
                                   type="button"
+                                  variant="secondary"
+                                  size="sm"
                                   onClick={() => {
                                     setEditingCommentId(null);
                                     setEditCommentText("");
                                   }}
-                                  className="cursor-pointer rounded-lg border border-gray-200 px-3 py-1.5 text-[11px] font-semibold text-gray-600 transition hover:bg-gray-100"
                                 >
                                   Cancel
-                                </button>
+                                </Button>
 
-                                <button
+                                <Button
                                   type="button"
+                                  variant="primary"
+                                  size="sm"
                                   onClick={() => handleEditComment(cId)}
                                   disabled={!editCommentText.trim()}
-                                  className="cursor-pointer rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
                                 >
                                   Save
-                                </button>
+                                </Button>
                               </div>
                             </div>
                           ) : (
-                            <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-gray-700">
+                            <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-slate-700">
                               {comment.text}
                             </p>
                           )}
@@ -566,33 +778,46 @@ const TaskDetails = () => {
               )}
 
               {/* Comment form */}
-              <form onSubmit={handleAddComment} className="border-t border-gray-100 pt-3">
+              <form onSubmit={handleAddComment} className="border-t border-slate-100 pt-3">
                 <div className="flex items-start gap-3">
                   <Avatar
                     name={currentUser?.name || "User"}
-                    initials={getInitials(currentUser?.name || "U")}
-                    badgeColor={getAvatarColor(currentUser?.id || "user")}
+                    colorKey={currentUser?.id || currentUser?._id || currentUser?.name || "user"}
                     size="sm"
                   />
 
                   <div className="flex-1 space-y-2">
                     <textarea
                       rows={2}
-                      placeholder="Add a comment, note, or update..."
+                      aria-label="Add a comment"
+                      disabled={!canComment}
+                      placeholder={
+                        isReadOnly
+                          ? "Comments are disabled while this task, project, or team is archived."
+                          : teamInfoError
+                            ? "Comments are disabled because team permissions could not be verified."
+                            : !currentUserMembership
+                              ? "Only active team members can add comments."
+                              : "Add a comment, note, or update..."
+                      }
                       value={commentInput}
                       onChange={(e) => setCommentInput(e.target.value)}
-                      className="w-full rounded-xl border border-gray-200 p-3 text-xs text-gray-800 placeholder-gray-400 transition focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                      className={getInputClasses({
+                        className:
+                          "resize-none text-sm disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500",
+                      })}
                     />
 
                     <div className="flex justify-end">
-                      <button
+                      <Button
                         type="submit"
-                        disabled={!commentInput.trim()}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+                        variant="primary"
+                        size="sm"
+                        disabled={!canComment || !commentInput.trim()}
                       >
-                        <Send className="h-3 w-3" />
+                        <Send className="h-3.5 w-3.5" />
                         <span>Post Comment</span>
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 </div>
@@ -604,63 +829,97 @@ const TaskDetails = () => {
         {/* SIDEBAR */}
         <div className="space-y-6">
           {/* Task attributes */}
-          <div className="space-y-4 rounded-2xl border border-gray-200 bg-white p-5 shadow-xs">
-            <h3 className="border-b border-gray-100 pb-2 text-xs font-bold uppercase tracking-wider text-gray-400">
+          <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h3 className="border-b border-slate-100 pb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
               Task Attributes
             </h3>
 
             {/* Status */}
             <div>
-              <label
-                htmlFor="status"
-                className="mb-1 block text-xs font-medium text-gray-500"
-              >
-                Status
-              </label>
+              {canUpdateStatusPriority ? (
+                <>
+                  <label
+                    htmlFor="status"
+                    className="mb-1 block text-xs font-medium text-slate-600"
+                  >
+                    Status
+                  </label>
 
-              <select
-                id="status"
-                value={task.status}
-                onChange={(e) => handleStatusChange(e.target.value)}
-                className="w-full rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs font-semibold text-gray-900 focus:border-indigo-600 focus:outline-none"
-              >
-                <option value="TODO">To Do</option>
-                <option value="IN_PROGRESS">In Progress</option>
-                <option value="COMPLETED">Completed</option>
-              </select>
+                  <select
+                    id="status"
+                    disabled={isUpdatingTask}
+                    value={task.status}
+                    onChange={(e) => handleStatusChange(e.target.value)}
+                    className={getInputClasses({
+                      className:
+                        "bg-slate-50 py-2 text-xs font-semibold text-slate-900 disabled:cursor-not-allowed disabled:opacity-60",
+                    })}
+                  >
+                    <option value="TODO">To Do</option>
+                    <option value="IN_PROGRESS">In Progress</option>
+                    <option value="COMPLETED">Completed</option>
+                  </select>
+                </>
+              ) : (
+                <>
+                  <p className="mb-1 block text-xs font-medium text-slate-600">
+                    Status
+                  </p>
+                  <div className="pt-0.5">
+                    <StatusBadge status={task.status} />
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Priority */}
             <div>
-              <label
-                htmlFor="priority"
-                className="mb-1 block text-xs font-medium text-gray-500"
-              >
-                Priority
-              </label>
+              {canUpdateStatusPriority ? (
+                <>
+                  <label
+                    htmlFor="priority"
+                    className="mb-1 block text-xs font-medium text-slate-600"
+                  >
+                    Priority
+                  </label>
 
-              <select
-                id="priority"
-                value={task.priority}
-                onChange={(e) => handlePriorityChange(e.target.value)}
-                className="w-full rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs font-semibold text-gray-900 focus:border-indigo-600 focus:outline-none"
-              >
-                <option value="LOW">Low</option>
-                <option value="MEDIUM">Medium</option>
-                <option value="HIGH">High</option>
-              </select>
+                  <select
+                    id="priority"
+                    disabled={isUpdatingTask}
+                    value={task.priority}
+                    onChange={(e) => handlePriorityChange(e.target.value)}
+                    className={getInputClasses({
+                      className:
+                        "bg-slate-50 py-2 text-xs font-semibold text-slate-900 disabled:cursor-not-allowed disabled:opacity-60",
+                    })}
+                  >
+                    <option value="LOW">Low</option>
+                    <option value="MEDIUM">Medium</option>
+                    <option value="HIGH">High</option>
+                  </select>
+                </>
+              ) : (
+                <>
+                  <p className="mb-1 block text-xs font-medium text-slate-600">
+                    Priority
+                  </p>
+                  <div className="pt-0.5">
+                    <PriorityBadge priority={task.priority} />
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Parent project */}
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-500">
+              <p className="mb-1 block text-xs font-medium text-slate-600">
                 Parent Project
-              </label>
+              </p>
 
               {project ? (
                 <Link
                   to={`/projects/${project._id || project.id}`}
-                  className="flex items-center gap-2 rounded-lg border border-gray-200/80 bg-gray-50 p-2 transition hover:bg-indigo-50"
+                  className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2 transition hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
                 >
                   <FolderKanban className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
                   <span className="truncate text-xs font-semibold text-indigo-900">
@@ -668,68 +927,67 @@ const TaskDetails = () => {
                   </span>
                 </Link>
               ) : (
-                <span className="text-xs text-gray-400">None</span>
+                <span className="text-xs text-slate-500">None</span>
               )}
             </div>
 
             {/* Assignee */}
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-500">
+              <p className="mb-1 block text-xs font-medium text-slate-600">
                 Assigned Teammate
-              </label>
+              </p>
 
-              <div className="flex items-center gap-2.5 rounded-lg border border-gray-200/80 bg-gray-50 p-2">
+              <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-2">
                 {assignee ? (
                   <>
                     <Avatar
                       name={assignee.name}
-                      initials={getInitials(assignee.name)}
-                      badgeColor={getAvatarColor(assignee._id || assignee.id)}
+                      colorKey={assignee._id || assignee.id || assignee.name}
                       size="xs"
                     />
 
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-gray-900">
+                      <p className="truncate text-xs font-semibold text-slate-900">
                         {assignee.name}
                       </p>
-                      <p className="truncate text-[10px] text-gray-400">
+                      <p className="truncate text-xs text-slate-500">
                         {assignee.email}
                       </p>
                     </div>
                   </>
                 ) : (
-                  <span className="text-xs text-gray-400">Unassigned</span>
+                  <span className="text-xs text-slate-500">Unassigned</span>
                 )}
               </div>
             </div>
 
             {/* Creator */}
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-500">
+              <p className="mb-1 block text-xs font-medium text-slate-600">
                 Created By
-              </label>
+              </p>
 
-              <div className="flex items-center gap-2 text-xs text-gray-600">
-                <User className="h-3.5 w-3.5 text-gray-400" />
+              <div className="flex items-center gap-2 text-xs text-slate-600">
+                <User className="h-3.5 w-3.5 text-slate-400" />
                 <span>{creator?.name || "Unknown"}</span>
               </div>
             </div>
 
             {/* Due date */}
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-500">
+              <p className="mb-1 block text-xs font-medium text-slate-600">
                 Due Date
-              </label>
+              </p>
 
               <div
-                className={`flex items-center gap-2 text-xs font-medium ${overdue ? "text-red-600" : "text-gray-800"
+                className={`flex items-center gap-2 text-xs font-medium ${overdue ? "text-red-600" : "text-slate-800"
                   }`}
               >
-                <Calendar className="h-3.5 w-3.5 text-gray-400" />
+                <Calendar className="h-3.5 w-3.5 text-slate-400" />
                 <span>{formatDate(task.dueDate)}</span>
 
                 {overdue && (
-                  <span className="rounded-md bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-600">
+                  <span className="rounded-md bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-600">
                     Overdue
                   </span>
                 )}
@@ -738,23 +996,23 @@ const TaskDetails = () => {
           </div>
 
           {/* Task history */}
-          <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-xs">
-            <h3 className="border-b border-gray-100 pb-3 text-xs font-bold uppercase tracking-wider text-gray-400">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h3 className="border-b border-slate-100 pb-3 text-xs font-bold uppercase tracking-wider text-slate-500">
               Task History
             </h3>
 
-            <div className="mt-3 space-y-3 text-xs text-gray-500">
+            <div className="mt-3 space-y-3 text-xs text-slate-500">
               {/* Created */}
               <div className="flex items-start gap-2">
                 <div className="mt-1 h-2 w-2 shrink-0 rounded-full bg-indigo-500" />
                 <div>
-                  <p className="text-gray-800">
+                  <p className="text-slate-800">
                     <span className="font-semibold">
                       {creator?.name || "Unknown"}
                     </span>{" "}
                     created this task
                   </p>
-                  <p className="text-[10px] text-gray-400">
+                  <p className="text-xs text-slate-500">
                     {formatDateTime(task.createdAt)}
                   </p>
                 </div>
@@ -765,11 +1023,11 @@ const TaskDetails = () => {
                 <div className="flex items-start gap-2">
                   <div className="mt-1 h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
                   <div>
-                    <p className="text-gray-800">
+                    <p className="text-slate-800">
                       Assigned to{" "}
                       <span className="font-semibold">{assignee.name}</span>
                     </p>
-                    <p className="text-[10px] text-gray-400">Task assignment</p>
+                    <p className="text-xs text-slate-500">Task assignment</p>
                   </div>
                 </div>
               )}
@@ -778,13 +1036,38 @@ const TaskDetails = () => {
         </div>
       </div>
 
+      {/* EDIT TASK MODAL */}
+      <Modal
+        isOpen={isEditModalOpen}
+        onClose={() => {
+          setIsEditModalOpen(false);
+          setEditModalError("");
+        }}
+        title="Edit Task"
+        description="Update task details, status, priority, or assignee."
+      >
+        <TaskForm
+          key={`${task._id || task.id}-${task.updatedAt || task.name}`}
+          initialData={task}
+          members={activeTeamMembers}
+          onSubmit={handleUpdateTask}
+          onCancel={() => {
+            setIsEditModalOpen(false);
+            setEditModalError("");
+          }}
+          submitLabel={isSavingEdit ? "Saving..." : "Save Changes"}
+          isSubmitting={isSavingEdit}
+          error={editModalError}
+        />
+      </Modal>
+
       {/* ARCHIVE CONFIRMATION */}
       <ConfirmDialog
         isOpen={isArchiveDialogOpen}
         onClose={() => setIsArchiveDialogOpen(false)}
         onConfirm={handleArchiveTask}
         title="Archive Task"
-        message={`Are you sure you want to archive "${task.name}"? It will be removed from the active backlog.`}
+        message={`Are you sure you want to archive "${task.name}"? Its comments and activity history will be preserved.`}
         confirmText="Archive Task"
         isDestructive={true}
       />

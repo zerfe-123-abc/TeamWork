@@ -2,7 +2,7 @@ import { Route, Routes } from "react-router-dom";
 
 import AppLayout from "../layouts/AppLayout";
 
-import ProtectedRoute from "../routes/ProtecteRoutes";
+import ProtectedRoute from "../routes/ProtectedRoutes";
 import PublicRoute from "../routes/PublicRoutes";
 
 import Welcome from "../pages/Welcome";

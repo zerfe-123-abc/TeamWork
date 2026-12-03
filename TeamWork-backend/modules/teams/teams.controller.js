@@ -1,17 +1,20 @@
 const { createTeam,
-   getTeams, 
-   getTeam, 
-   updateTeam, 
-   createInvitation, 
-   getPendingInvitations, 
-   accceptInvitation, 
-   getTeamMembers, 
-   updateTeamRole,
-    leaveTeam, 
-    deleteTeamMember,
-    archiveTeam,
-    unarchiveTeam
-   } = require('./teams.service');
+  getTeams,
+  getTeam,
+  updateTeam,
+  createInvitation,
+  getPendingInvitations,
+  cancelInvitation,
+  acceptInvitation,
+  getTeamMembers,
+  updateTeamRole,
+  leaveTeam,
+  deleteTeamMember,
+  transferOwnership,
+  deleteTeam,
+  archiveTeam,
+  unarchiveTeam
+} = require('./teams.service');
 
 const create = async (req, res) => {
   const userId = req.user._id;
@@ -62,45 +65,53 @@ const update = async (req, res) => {
 
 
 const archive = async (req, res) => {
-    const userId = req.user._id;
-    const teamId = req.params.id;
+  const userId = req.user._id;
+  const teamId = req.params.id;
 
-    const archivedTeam = await archiveTeam(userId, teamId);
+  const archivedTeam = await archiveTeam(userId, teamId);
 
-    res.status(200).json({
-        success: true,
-        message: "Team archived successfully",
-        data: { team: archivedTeam }
-    });
+  res.status(200).json({
+    success: true,
+    message: "Team archived successfully",
+    data: { team: archivedTeam }
+  });
 };
 
 const unarchive = async (req, res) => {
-    const userId = req.user._id;
-    const teamId = req.params.id;
+  const userId = req.user._id;
+  const teamId = req.params.id;
 
-    const unarchivedTeam = await unarchiveTeam(userId, teamId);
+  const unarchivedTeam = await unarchiveTeam(userId, teamId);
 
-    res.status(200).json({
-        success: true,
-        message: "Team unarchived successfully",
-        data: { team: unarchivedTeam }
-    });
+  res.status(200).json({
+    success: true,
+    message: "Team unarchived successfully",
+    data: { team: unarchivedTeam }
+  });
 };
 
 
 const invitation = async (req, res) => {
   const userId = req.user._id;
   const teamId = req.params.id;
-  const {email} = req.body;
+  const { email } = req.body;
 
-  const invitationCode = await createInvitation(userId, teamId, email);
+  const {
+    invitation: invitationCode,
+    emailSent,
+    message
+  } = await createInvitation(userId, teamId, email);
 
   res.status(201).json({
     success: true,
-    data: { invitationCode }
-  })
-
-}
+    ...(message ? { message } : {}),
+    data: {
+      invitationCode,
+      emailSent: Boolean(emailSent),
+      ...(message ? { message } : {})
+    }
+  });
+};
 
 const listInvitations = async (req, res) => {
   const userId = req.user._id;
@@ -114,11 +125,25 @@ const listInvitations = async (req, res) => {
   })
 }
 
+const cancel = async (req, res) => {
+  const userId = req.user._id;
+  const teamId = req.params.id;
+  const invitationId = req.params.invitationId;
+
+  const cancelledInvitation = await cancelInvitation(userId, teamId, invitationId);
+
+  res.status(200).json({
+    success: true,
+    message: "Invitation cancelled successfully",
+    data: { invitation: cancelledInvitation }
+  });
+};
+
 const accept = async (req, res) => {
   const code = req.params.code;
   const user = req.user;
 
-  const acceptedInvitation = await accceptInvitation(code, user);
+  const acceptedInvitation = await acceptInvitation(code, user);
 
   res.status(201).json({
     success: true,
@@ -176,17 +201,48 @@ const deleteMember = async (req, res) => {
   })
 
 }
-module.exports = {  create,
-    list,
-    team,
-    update,
-    archive,
-    unarchive,
-    invitation,
-    listInvitations,
-    accept,
-    getMembers,
-    updateRole,
-    leave,
-    deleteMember
-   };
+
+const transfer = async (req, res) => {
+  const userId = req.user._id;
+  const teamId = req.params.id;
+  const { newOwnerId } = req.body;
+
+  const result = await transferOwnership(userId, teamId, newOwnerId);
+
+  res.status(200).json({
+    success: true,
+    message: "Team ownership transferred successfully",
+    data: result
+  });
+};
+
+const remove = async (req, res) => {
+  const userId = req.user._id;
+  const teamId = req.params.id;
+
+  await deleteTeam(userId, teamId);
+
+  res.status(200).json({
+    success: true,
+    message: "Team permanently deleted"
+  });
+};
+
+module.exports = {
+  create,
+  list,
+  team,
+  update,
+  remove,
+  archive,
+  unarchive,
+  invitation,
+  listInvitations,
+  cancel,
+  accept,
+  getMembers,
+  updateRole,
+  transfer,
+  leave,
+  deleteMember
+};

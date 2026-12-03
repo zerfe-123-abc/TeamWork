@@ -45,6 +45,9 @@ const taskSchema = new mongoose.Schema({
     timestamps: true
 });
 
+taskSchema.index({ project: 1, archivedAt: 1 });
+taskSchema.index({ assignedTo: 1, archivedAt: 1 });
+
 const Task = mongoose.model("Task", taskSchema);
 
 module.exports = Task;

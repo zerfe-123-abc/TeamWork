@@ -1,19 +1,22 @@
-import { NavLink } from "react-router-dom";
+import { useEffect } from "react";
+import { Link, NavLink, useNavigate } from "react-router-dom";
 import {
-  LayoutDashboard,
-  FolderKanban,
-  CheckSquare,
-  Users,
-  Bell,
   Activity,
+  Bell,
+  CheckSquare,
+  FolderKanban,
+  LayoutDashboard,
+  LogOut,
+  Users,
   X,
-  Sparkles,
 } from "lucide-react";
+import Avatar from "./ui/Avatar";
+import { useAuth } from "../context/useAuth";
 
-const navItems = [
+const NAV_ITEMS = [
   {
     name: "Dashboard",
-    path: "/",
+    path: "/dashboard",
     icon: LayoutDashboard,
   },
   {
@@ -44,37 +47,70 @@ const navItems = [
   },
 ];
 
-const Sidebar = ({ mobileOpen, onClose, unreadCount = 0 }) => {
+const Sidebar = ({ mobileOpen, onClose, unreadCount = 0, currentUser }) => {
+  const navigate = useNavigate();
+  const { user: authUser, logout } = useAuth();
+  const activeUser = currentUser || authUser;
 
-  const sidebarContent = (
-    <div className="flex h-full flex-col justify-between">
-      {/* Top Nav Section */}
-      <div>
-        <div className="p-4 flex items-center justify-between border-b border-gray-100 md:hidden">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white font-bold text-sm">
+  useEffect(() => {
+    if (!mobileOpen) return undefined;
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function handleKeyDown(event) {
+      if (event.key === "Escape") {
+        onClose?.();
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [mobileOpen, onClose]);
+
+  const handleSignOut = () => {
+    logout();
+    onClose?.();
+    navigate("/");
+  };
+
+  const renderSidebarContent = () => (
+    <div className="flex h-full flex-col justify-between bg-[#1E1B4B] text-slate-100">
+      {/* Top Brand (Mobile Drawer) + Workspace Navigation */}
+      <div className="flex-1 overflow-y-auto">
+        <div className="flex h-16 items-center justify-between border-b border-white/10 px-4 md:hidden">
+          <Link
+            to="/dashboard"
+            onClick={onClose}
+            className="flex items-center gap-2.5 rounded-lg focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+          >
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-base font-bold text-white shadow-xs ring-1 ring-white/15">
               TF
             </div>
-            <span className="font-bold text-gray-900 tracking-tight">TeamFlow</span>
-          </div>
+            <span className="text-lg font-bold tracking-tight text-white">TeamFlow</span>
+          </Link>
+
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition"
-            aria-label="Close sidebar"
+            className="rounded-lg p-2 text-indigo-200 transition hover:bg-white/10 hover:text-white focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
+            aria-label="Close navigation menu"
           >
-            <X className="w-5 h-5" />
+            <X className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
 
-        <div className="px-4 pt-4 pb-2">
-          <h2 className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
+        <div className="px-4 pt-5 pb-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-indigo-300/80">
             Workspace
           </h2>
         </div>
 
-        <nav className="p-3 space-y-1">
-          {navItems.map((item) => {
+        <nav aria-label="Primary" className="px-3 pb-4 space-y-1">
+          {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const hasBadge = item.badgeKey === "notifications" && unreadCount > 0;
 
@@ -85,28 +121,38 @@ const Sidebar = ({ mobileOpen, onClose, unreadCount = 0 }) => {
                 onClick={onClose}
                 end={item.path === "/"}
                 className={({ isActive }) =>
-                  `group flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium transition ${
+                  `group relative flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
                     isActive
-                      ? "bg-indigo-50 text-indigo-700 font-semibold shadow-xs"
-                      : "text-gray-600 hover:bg-gray-100/70 hover:text-gray-900"
+                      ? "bg-indigo-600 text-white font-semibold shadow-xs ring-1 ring-indigo-400/30"
+                      : "text-indigo-100/80 hover:bg-white/8 hover:text-white"
                   }`
                 }
               >
                 {({ isActive }) => (
                   <>
-                    <div className="flex items-center gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
                       <Icon
-                        className={`w-4 h-4 shrink-0 transition ${
+                        className={`h-4 w-4 shrink-0 transition ${
                           isActive
-                            ? "text-indigo-600"
-                            : "text-gray-400 group-hover:text-gray-600"
+                            ? "text-white"
+                            : "text-indigo-300/80 group-hover:text-white"
                         }`}
+                        strokeWidth={2}
+                        aria-hidden="true"
                       />
-                      <span>{item.name}</span>
+                      <span className="truncate">{item.name}</span>
                     </div>
+
                     {hasBadge && (
-                      <span className="inline-flex items-center justify-center px-2 py-0.5 text-xs font-semibold rounded-full bg-indigo-100 text-indigo-700">
-                        {unreadCount}
+                      <span
+                        className={`ml-2 inline-flex min-w-5 items-center justify-center rounded-full px-2 py-0.5 text-xs font-semibold leading-none ${
+                          isActive
+                            ? "bg-white/20 text-white"
+                            : "bg-indigo-500/80 text-white"
+                        }`}
+                      >
+                        {unreadCount > 99 ? "99+" : unreadCount}
+                        <span className="sr-only"> unread notifications</span>
                       </span>
                     )}
                   </>
@@ -117,20 +163,37 @@ const Sidebar = ({ mobileOpen, onClose, unreadCount = 0 }) => {
         </nav>
       </div>
 
-      {/* Bottom Pro / Info Box */}
-      <div className="p-4 border-t border-gray-100">
-        <div className="rounded-xl bg-gradient-to-br from-indigo-50/80 to-blue-50/60 p-3.5 border border-indigo-100/70">
-          <div className="flex items-center gap-2 text-indigo-900 font-semibold text-xs mb-1">
-            <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-            <span>TeamFlow Pro</span>
+      {/* Bottom User & Account Section */}
+      <div className="border-t border-white/10 p-3 space-y-1.5">
+        <Link
+          to="/profile"
+          onClick={onClose}
+          className="group flex items-center gap-3 rounded-lg p-2 transition hover:bg-white/8 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+        >
+          <Avatar
+            name={activeUser?.name || "User"}
+            colorKey={activeUser?.id || activeUser?._id || activeUser?.name || "User"}
+            size="sm"
+            className="ring-2 ring-white/15"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium text-white group-hover:text-indigo-100">
+              {activeUser?.name || "User"}
+            </p>
+            <p className="truncate text-xs text-indigo-200/80">
+              {activeUser?.email || "View profile"}
+            </p>
           </div>
-          <p className="text-[11px] text-gray-600 leading-relaxed">
-            Collaborative planning, real-time board updates, and audit streaming.
-          </p>
-          <div className="mt-2 text-[10px] text-indigo-700 font-medium">
-            v1.0.0 &bull; Frontend Ready
-          </div>
-        </div>
+        </Link>
+
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-indigo-200/85 transition hover:bg-white/8 hover:text-white focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
+        >
+          <LogOut className="h-4 w-4 shrink-0 text-indigo-300/80" strokeWidth={2} aria-hidden="true" />
+          <span>Sign out</span>
+        </button>
       </div>
     </div>
   );
@@ -138,20 +201,25 @@ const Sidebar = ({ mobileOpen, onClose, unreadCount = 0 }) => {
   return (
     <>
       {/* Desktop Persistent Sidebar */}
-      <aside className="hidden md:flex w-64 border-r border-gray-200 bg-white flex-col shrink-0 min-h-[calc(100vh-4rem)]">
-        {sidebarContent}
+      <aside className="hidden md:flex md:sticky md:top-16 md:h-[calc(100vh-4rem)] w-64 shrink-0 flex-col border-r border-indigo-950/60 bg-[#1E1B4B]">
+        {renderSidebarContent()}
       </aside>
 
       {/* Mobile Drawer with Backdrop */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 md:hidden">
+        <div
+          className="fixed inset-0 z-40 md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Workspace navigation"
+        >
           <div
-            className="fixed inset-0 bg-gray-900/50 backdrop-blur-xs transition-opacity"
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs transition-opacity"
             onClick={onClose}
             aria-hidden="true"
           />
-          <aside className="relative flex flex-col w-72 max-w-xs h-full bg-white shadow-2xl z-50">
-            {sidebarContent}
+          <aside className="relative z-50 flex h-full w-72 max-w-[calc(100vw-3rem)] flex-col bg-[#1E1B4B] shadow-2xl">
+            {renderSidebarContent()}
           </aside>
         </div>
       )}

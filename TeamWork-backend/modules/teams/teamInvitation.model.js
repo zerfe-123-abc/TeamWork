@@ -11,14 +11,21 @@ const invitationSchema = new mongoose.Schema({
         ref: 'User',
         required: true
     },
-    email:{
+    email: {
         type: String,
-        required: true
+        required: true,
+        trim: true,
+        lowercase: true
     },
     code: {
         type: String,
         unique: true,
         required: true
+    },
+    status: {
+        type: String,
+        enum: ['PENDING', 'ACCEPTED', 'EXPIRED', 'CANCELLED'],
+        default: 'PENDING'
     },
     expiresAt: {
         type: Date,
@@ -28,10 +35,16 @@ const invitationSchema = new mongoose.Schema({
         type: Date,
         default: null
     },
+    cancelledAt: {
+        type: Date,
+        default: null
+    }
 },
 {
-    timestamps: { createdAt: true, updatedAt: false}
+    timestamps: { createdAt: true, updatedAt: false }
 });
+
+invitationSchema.index({ team: 1, email: 1, status: 1 });
 
 const Invitation = mongoose.model("Invitation", invitationSchema);
 

@@ -1,155 +1,156 @@
-import React, { useState } from "react";
+import { useState } from "react";
+import { LABEL_CLASSES, getInputClasses } from "../utils/uiClasses";
+import Alert from "./ui/Alert";
+import Button from "./ui/Button";
+
+const getInitialFormState = (initialData) => ({
+  name: initialData?.name || "",
+  description: initialData?.description || "",
+  status: initialData?.status || "PLANNING",
+  dueDate: initialData?.dueDate ? initialData.dueDate.slice(0, 10) : "",
+});
 
 export default function ProjectForm({
   initialData,
   onSubmit,
   onCancel,
   submitLabel,
-  isSubmitting = false,  
+  isSubmitting = false,
+  error = "",
 }) {
-  const [formData, setFormData] = useState({
-    name: initialData?.name || "",
-    description: initialData?.description || "",
-    status: initialData?.status || "PLANNING",
-    dueDate: initialData?.dueDate
-      ? initialData.dueDate.slice(0, 10)
-      : "",
-  });
+  const [formData, setFormData] = useState(() =>
+    getInitialFormState(initialData)
+  );
+  const [validationError, setValidationError] = useState("");
+
   const handleSubmit = (e) => {
     e.preventDefault();
+
+    if (!formData.name.trim()) {
+      setValidationError("Project name is required.");
+      return;
+    }
+
+    if (!formData.dueDate) {
+      setValidationError("Target due date is required.");
+      return;
+    }
+
+    setValidationError("");
     onSubmit(formData);
-  }
+  };
+
+  const displayedError = validationError || error;
+  const isEditMode = Boolean(initialData);
 
   return (
-    <form
-          onSubmit={handleSubmit}
-          className="space-y-4"
-        >
-          {/* Name */}
-          <div>
-            <label
-              htmlFor="name"
-              className="block text-xs font-semibold text-gray-700 mb-1"
-            >
-              Project Name *
-            </label>
+    <form onSubmit={handleSubmit} className="space-y-4">
+      {displayedError && (
+        <Alert variant="error" message={displayedError} />
+      )}
 
-            <input
-              id="name"
-              type="text"
-              required
-              placeholder="e.g. Mobile Experience"
-              value={formData.name}
-              onChange={(e) =>
-                setFormData({
-                  ...formData,
-                  name: e.target.value,
-                })
-              }
-              className="w-full rounded-lg border border-gray-300 px-3.5 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
-            />
-          </div>
+      {/* Name */}
+      <div>
+        <label htmlFor="project-name" className={LABEL_CLASSES}>
+          Project Name <span className="text-red-600" aria-hidden="true">*</span>
+        </label>
 
-          {/* Description */}
-          <div>
-            <label
-              htmlFor="description"
-              className="block text-xs font-semibold text-gray-700 mb-1"
-            >
-              Description
-            </label>
+        <input
+          id="project-name"
+          type="text"
+          required
+          placeholder="e.g. Mobile Experience"
+          value={formData.name}
+          onChange={(e) => {
+            setValidationError("");
+            setFormData({
+              ...formData,
+              name: e.target.value,
+            });
+          }}
+          className={getInputClasses()}
+        />
+      </div>
 
-            <textarea
-              id="description"
-              rows={3}
-              placeholder="Describe the project..."
-              value={formData.description}
-              onChange={(e) =>
-                setFormData({
-                  ...formData,
-                  description: e.target.value,
-                })
-              }
-              className="w-full rounded-lg border border-gray-300 px-3.5 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
-            />
-          </div>
+      {/* Description */}
+      <div>
+        <label htmlFor="project-description" className={LABEL_CLASSES}>
+          Description
+        </label>
 
-          {/* Status + Due Date */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label
-                htmlFor="status"
-                className="block text-xs font-semibold text-gray-700 mb-1"
-              >
-                Initial Status
-              </label>
+        <textarea
+          id="project-description"
+          rows={3}
+          placeholder="Describe the project..."
+          value={formData.description}
+          onChange={(e) => {
+            setValidationError("");
+            setFormData({
+              ...formData,
+              description: e.target.value,
+            });
+          }}
+          className={getInputClasses({ className: "resize-none" })}
+        />
+      </div>
 
-              <select
-                id="status"
-                value={formData.status}
-                onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    status: e.target.value,
-                  })
-                }
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
-              >
-                <option value="PLANNING">
-                  Planning
-                </option>
+      {/* Status + Due Date */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label htmlFor="project-status" className={LABEL_CLASSES}>
+            {isEditMode ? "Status" : "Initial Status"}
+          </label>
 
-                <option value="ACTIVE">
-                  Active
-                </option>
+          <select
+            id="project-status"
+            value={formData.status}
+            onChange={(e) => {
+              setValidationError("");
+              setFormData({
+                ...formData,
+                status: e.target.value,
+              });
+            }}
+            className={getInputClasses()}
+          >
+            <option value="PLANNING">Planning</option>
+            <option value="ACTIVE">Active</option>
+            <option value="COMPLETED">Completed</option>
+          </select>
+        </div>
 
-                <option value="COMPLETED">
-                  Completed
-                </option>
-              </select>
-            </div>
+        <div>
+          <label htmlFor="project-dueDate" className={LABEL_CLASSES}>
+            Target Due Date <span className="text-red-600" aria-hidden="true">*</span>
+          </label>
 
-            <div>
-              <label
-                htmlFor="dueDate"
-                className="block text-xs font-semibold text-gray-700 mb-1"
-              >
-                Target Due Date
-              </label>
+          <input
+            id="project-dueDate"
+            type="date"
+            required
+            value={formData.dueDate}
+            onChange={(e) => {
+              setValidationError("");
+              setFormData({
+                ...formData,
+                dueDate: e.target.value,
+              });
+            }}
+            className={getInputClasses()}
+          />
+        </div>
+      </div>
 
-              <input
-                id="dueDate"
-                type="date"
-                value={formData.dueDate}
-                onChange={(e) =>
-                  setFormData({
-                    ...formData,
-                    dueDate: e.target.value,
-                  })
-                }
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600"
-              />
-            </div>
-          </div>
+      {/* Buttons */}
+      <div className="flex flex-col-reverse gap-2.5 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end sm:gap-3">
+        <Button type="button" variant="secondary" disabled={isSubmitting} onClick={onCancel}>
+          Cancel
+        </Button>
 
-          {/* Buttons */}
-          <div className="flex justify-end gap-3 pt-3 border-t border-gray-100">
-            <button
-              type="button"
-              onClick={onCancel}
-              className="px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 rounded-lg border border-gray-300 transition"
-            >
-              Cancel
-            </button>
-
-            <button
-              disabled={isSubmitting}
-              type="submit"
-              className="disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg shadow-xs transition"
-            >
-                {submitLabel}
-            </button>
-          </div>
-        </form>
-  )
+        <Button type="submit" variant="primary" loading={isSubmitting} disabled={isSubmitting}>
+          {submitLabel}
+        </Button>
+      </div>
+    </form>
+  );
 }

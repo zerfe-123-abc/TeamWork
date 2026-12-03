@@ -1,67 +1,103 @@
-const ApiError = require("../../utils/ApiError");
+const mongoose = require("mongoose");
+const {
+    sendValidationError,
+    isPlainObject,
+    hasOnlyAllowedFields
+} = require("../../utils/validationHelpers");
+
+const MAX_COMMENT_LENGTH = 2000;
+
+const validateTaskIdParam = (req, res, next) => {
+    const { taskId } = req.params;
+
+    if (typeof taskId !== "string" || !mongoose.isValidObjectId(taskId.trim())) {
+        return sendValidationError(res, "Invalid taskId");
+    }
+
+    req.params.taskId = taskId.trim();
+    next();
+};
+
+const validateCommentIdParam = (req, res, next) => {
+    const { commentId } = req.params;
+
+    if (typeof commentId !== "string" || !mongoose.isValidObjectId(commentId.trim())) {
+        return sendValidationError(res, "Invalid commentId");
+    }
+
+    req.params.commentId = commentId.trim();
+    next();
+};
+
+const validateAndNormalizeCommentText = (req, res) => {
+    const { text } = req.body;
+
+    if (typeof text !== "string" || !text.trim()) {
+        sendValidationError(res, "Comment text is required");
+        return false;
+    }
+
+    const trimmedText = text.trim();
+    if (trimmedText.length > MAX_COMMENT_LENGTH) {
+        sendValidationError(res, `Comment must be ${MAX_COMMENT_LENGTH} characters or fewer`);
+        return false;
+    }
+
+    req.body.text = trimmedText;
+    return true;
+};
 
 const validateComment = (req, res, next) => {
     const body = req.body;
 
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-        throw new ApiError(400, "Invalid request body");
+    if (!isPlainObject(body)) {
+        return sendValidationError(res, "Invalid request body");
     }
 
-    const { taskId, text } = body;
-    const allowedFields = ["taskId", "text"];
-
-    const valid = Object.keys(body).every(field =>
-        allowedFields.includes(field)
-    );
-
-    if (!valid) {
-        throw new ApiError(400, "Invalid field");
+    if (!hasOnlyAllowedFields(body, ["taskId", "text"])) {
+        return sendValidationError(res, "Invalid field");
     }
 
-    if (!taskId || typeof taskId !== "string" || !taskId.trim()) {
-        throw new ApiError(400, "Task ID is required");
+    const { taskId } = body;
+
+    if (typeof taskId !== "string" || !taskId.trim()) {
+        return sendValidationError(res, "Task ID is required");
     }
 
-    if (typeof text !== "string" || !text.trim()) {
-        throw new ApiError(400, "Comment text is required");
+    const trimmedTaskId = taskId.trim();
+    if (!mongoose.isValidObjectId(trimmedTaskId)) {
+        return sendValidationError(res, "Invalid taskId");
     }
+    req.body.taskId = trimmedTaskId;
 
-    if (text.trim().length > 2000) {
-        throw new ApiError(400, "Comment must be 2000 characters or fewer");
+    if (!validateAndNormalizeCommentText(req, res)) {
+        return;
     }
 
     next();
 };
 
 const validateCommentUpdate = (req, res, next) => {
-  const body = req.body;
+    const body = req.body;
 
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    throw new ApiError(400, "Invalid request body");
-  }
+    if (!isPlainObject(body)) {
+        return sendValidationError(res, "Invalid request body");
+    }
 
-  const allowedFields = ["text"];
+    if (!hasOnlyAllowedFields(body, ["text"])) {
+        return sendValidationError(res, "Invalid field");
+    }
 
-  const valid = Object.keys(body).every((field) =>
-    allowedFields.includes(field)
-  );
+    if (!validateAndNormalizeCommentText(req, res)) {
+        return;
+    }
 
-  if (!valid) {
-    throw new ApiError(400, "Invalid field");
-  }
-
-  const { text } = body;
-
-  if (typeof text !== "string" || !text.trim()) {
-    throw new ApiError(400, "Comment text is required");
-  }
-
-  if (text.trim().length > 2000) {
-    throw new ApiError(400, "Comment must be 2000 characters or fewer");
-  }
-
-  req.body.text = text.trim();
-
-  next();
+    next();
 };
-module.exports = {validateComment, validateCommentUpdate};
+
+module.exports = {
+    validateTaskIdParam,
+    validateCommentIdParam,
+    validateComment,
+    validateCommentUpdate
+};

@@ -7,12 +7,17 @@ const {
 const readNotifications = async (req, res) => {
     const userId = req.user._id;
 
-    const notifications = await getNotifications(userId);
+    const { notifications, pagination, unreadCount } = await getNotifications(
+        userId,
+        req.query
+    );
 
     res.status(200).json({
         success: true,
         data: {
-            notifications
+            notifications,
+            pagination,
+            unreadCount
         }
     });
 };

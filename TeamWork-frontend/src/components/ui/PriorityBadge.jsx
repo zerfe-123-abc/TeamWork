@@ -1,46 +1,53 @@
 import { ArrowUp, ArrowRight, ArrowDown } from "lucide-react";
 
+const PRIORITY_CONFIG = {
+  HIGH: {
+    label: "High",
+    bg: "bg-red-50",
+    text: "text-red-700",
+    border: "border-red-200",
+    iconColor: "text-red-600",
+    Icon: ArrowUp,
+  },
+  MEDIUM: {
+    label: "Medium",
+    bg: "bg-amber-50",
+    text: "text-amber-700",
+    border: "border-amber-200",
+    iconColor: "text-amber-600",
+    Icon: ArrowRight,
+  },
+  LOW: {
+    label: "Low",
+    bg: "bg-slate-50",
+    text: "text-slate-700",
+    border: "border-slate-200",
+    iconColor: "text-slate-500",
+    Icon: ArrowDown,
+  },
+};
+
 export default function PriorityBadge({ priority, className = "" }) {
   const normalized = (priority || "").toUpperCase();
+  const current = PRIORITY_CONFIG[normalized];
+  const Icon = current?.Icon || null;
 
-  const configMap = {
-    HIGH: {
-      label: "High",
-      bg: "bg-red-50",
-      text: "text-red-700",
-      border: "border-red-200",
-      icon: <ArrowUp className="w-3 h-3 text-red-600" />,
-    },
-    MEDIUM: {
-      label: "Medium",
-      bg: "bg-amber-50",
-      text: "text-amber-700",
-      border: "border-amber-200",
-      icon: <ArrowRight className="w-3 h-3 text-amber-600" />,
-    },
-    LOW: {
-      label: "Low",
-      bg: "bg-slate-50",
-      text: "text-slate-700",
-      border: "border-slate-200",
-      icon: <ArrowDown className="w-3 h-3 text-slate-500" />,
-    },
-  };
-
-  const current = configMap[normalized] || {
-    label: priority || "Normal",
-    bg: "bg-gray-50",
-    text: "text-gray-700",
-    border: "border-gray-200",
-    icon: null,
-  };
+  const badgeStyles = current
+    ? `${current.bg} ${current.text} ${current.border}`
+    : "bg-slate-50 text-slate-700 border-slate-200";
 
   return (
     <span
-      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border ${current.bg} ${current.text} ${current.border} ${className}`}
+      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium border ${badgeStyles} ${className}`.trim()}
     >
-      {current.icon}
-      <span>{current.label}</span>
+      {Icon && (
+        <Icon
+          className={`h-3 w-3 shrink-0 ${current.iconColor}`}
+          strokeWidth={2}
+          aria-hidden="true"
+        />
+      )}
+      <span>{current?.label || priority || "Normal"}</span>
     </span>
   );
 }

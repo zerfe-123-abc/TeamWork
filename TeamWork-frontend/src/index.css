@@ -1,1 +1,116 @@
 @import "tailwindcss";
+
+@theme {
+  /* Core Indigo + Navy Palette */
+  --color-primary: #4f46e5;
+  --color-primary-hover: #4338ca;
+  --color-primary-soft: #eef2ff;
+  --color-sidebar: #1e1b4b;
+  --color-canvas: #f8fafc;
+  --color-surface: #ffffff;
+  --color-ink: #0f172a;
+  --color-ink-secondary: #64748b;
+  --color-line: #e2e8f0;
+
+  /* Semantic Tokens */
+  --color-success: #10b981;
+  --color-warning: #f59e0b;
+  --color-danger: #ef4444;
+  --color-info: #0ea5e9;
+
+  /* Typography Scale */
+  --text-page-title: 1.5rem;
+  --text-page-title--line-height: 2rem;
+  --text-section-heading: 1.125rem;
+  --text-section-heading--line-height: 1.75rem;
+  --text-card-heading: 1rem;
+  --text-card-heading--line-height: 1.5rem;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.375rem;
+  --text-meta: 0.75rem;
+  --text-meta--line-height: 1rem;
+
+  /* Radii & Shadows */
+  --radius-control: 0.5rem;
+  --radius-card: 1rem;
+  --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.05);
+  --shadow-elevated: 0 10px 25px -5px rgb(15 23 42 / 0.12), 0 4px 10px -6px rgb(15 23 42 / 0.08);
+}
+
+:root {
+  --tf-primary: #4f46e5;
+  --tf-primary-hover: #4338ca;
+  --tf-sidebar: #1e1b4b;
+  --tf-bg: #f8fafc;
+  --tf-surface: #ffffff;
+  --tf-text: #0f172a;
+  --tf-text-secondary: #64748b;
+  --tf-border: #e2e8f0;
+  --tf-success: #10b981;
+  --tf-warning: #f59e0b;
+  --tf-danger: #ef4444;
+  --tf-info: #0ea5e9;
+  --tf-focus-color: #4f46e5;
+  --tf-focus-ring: rgb(79 70 229 / 0.22);
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--tf-bg);
+    color: var(--tf-text);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: rgb(79 70 229 / 0.16);
+    color: var(--tf-sidebar);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  input:disabled,
+  select:disabled,
+  textarea:disabled {
+    cursor: not-allowed;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #94a3b8;
+  }
+
+  /* Accessible keyboard focus defaults for native controls without custom rings */
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--tf-focus-color);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,105 +1,202 @@
-import { useState, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Bell,
   CheckCheck,
-  CheckCircle2,
   MessageSquare,
   FolderKanban,
   UserCheck,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  RefreshCw,
 } from "lucide-react";
-import apiClient from "../api/client";
+import { useNotifications } from "../context/useNotifications";
+import { useToast } from "../context/useToast";
 
+import Alert from "../components/ui/Alert";
+import Button from "../components/ui/Button";
 import PageHeader from "../components/ui/PageHeader";
 import EmptyState from "../components/ui/EmptyState";
 import PageLoader from "../components/ui/PageLoader";
 
+const PAGE_LIMIT = 20;
+
+const NOTIFICATION_LABELS = {
+  TASK_ASSIGNED: "Task Assigned",
+  TASK_COMMENT: "Task Comment",
+  PROJECT_UPDATED: "Project Updated",
+};
+
+const formatNotificationType = (type) => {
+  if (!type) return "Notification";
+  if (NOTIFICATION_LABELS[type]) return NOTIFICATION_LABELS[type];
+  return type
+    .toLowerCase()
+    .split("_")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+};
+
 const Notifications = () => {
-  const [notifications, setNotifications] = useState([]);
+  const navigate = useNavigate();
+  const {
+    notifications,
+    pagination,
+    unreadCount,
+    allCount,
+    loading,
+    error,
+    fetchNotifications,
+    markAsRead,
+    markAllAsRead,
+  } = useNotifications();
+
   const [filter, setFilter] = useState("ALL");
-  const [toastMessage, setToastMessage] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState("");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [markingIds, setMarkingIds] = useState({});
+  const [isMarkingAll, setIsMarkingAll] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const { showToast } = useToast();
 
   useEffect(() => {
-    let isMounted = true;
-    apiClient
-      .get("/notifications")
-      .then((res) => {
-        if (isMounted) {
-          
-          const list = res.data?.notifications ?? [];
-          
-          setNotifications(Array.isArray(list) ? list : []);
-        }
-      })
-      .catch((err) => {
-        if (isMounted) {
-          setErrorMessage(err.message || "Failed to load notifications.");
-        }
-      })
-      .finally(() => {
-        if (isMounted) setLoading(false);
-      });
+    const timer = setTimeout(() => {
+      fetchNotifications({
+        page: currentPage,
+        limit: PAGE_LIMIT,
+        unread: filter === "UNREAD",
+      }).catch(() => {});
+    }, 0);
 
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+    return () => clearTimeout(timer);
+  }, [currentPage, filter, fetchNotifications]);
 
-  const unreadCount = notifications.filter(
-    (notification) => notification.readAt === null
-  ).length;
+  useEffect(() => {
+    if (!loading && pagination.totalPages > 0 && currentPage > pagination.totalPages) {
+      const timer = setTimeout(() => {
+        setCurrentPage(pagination.totalPages);
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [loading, pagination.totalPages, currentPage]);
+
+  const handleFilterChange = (nextFilter) => {
+    if (nextFilter === filter) return;
+    setActionError("");
+    setFilter(nextFilter);
+    setCurrentPage(1);
+  };
+
+  const handleRetry = () => {
+    setActionError("");
+    fetchNotifications({
+      page: currentPage,
+      limit: PAGE_LIMIT,
+      unread: filter === "UNREAD",
+      force: true,
+    }).catch(() => {});
+  };
+
+  const syncUnreadPageAfterMark = async (markedId) => {
+    if (filter !== "UNREAD") return;
+
+    const remainingOnPage = notifications.filter(
+      (item) => (item._id || item.id) !== markedId && !item.readAt
+    ).length;
+
+    if (remainingOnPage === 0 && currentPage > 1) {
+      setCurrentPage((prev) => Math.max(1, prev - 1));
+      return;
+    }
+
+    await fetchNotifications({
+      page: currentPage,
+      limit: PAGE_LIMIT,
+      unread: true,
+      force: true,
+    }).catch(() => {});
+  };
 
   const handleMarkAsRead = async (id) => {
-    try {
-      await apiClient.patch(`/notifications/${id}`);
+    if (!id || markingIds[id] || isMarkingAll) return;
 
-      setNotifications((prev) =>
-        prev.map((notification) =>
-          (notification._id || notification.id) === id
-            ? {
-              ...notification,
-              readAt: new Date().toISOString(),
-            }
-            : notification
-        )
-      );
+    try {
+      setActionError("");
+      setMarkingIds((prev) => ({ ...prev, [id]: true }));
+      await markAsRead(id);
+      await syncUnreadPageAfterMark(id);
     } catch (err) {
-      console.error("Failed to mark notification as read:", err);
+      setActionError(err.message || "Failed to mark notification as read.");
+    } finally {
+      setMarkingIds((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
+  };
+
+  const handleOpenDestination = async (e, notification, destinationPath) => {
+    const notifId = notification._id || notification.id;
+    const isRead = Boolean(notification.readAt);
+
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      if (!isRead && notifId) {
+        markAsRead(notifId).catch(() => {});
+      }
+      return;
+    }
+
+    e.preventDefault();
+
+    if (isRead) {
+      navigate(destinationPath);
+      return;
+    }
+
+    if (!notifId || markingIds[notifId] || isMarkingAll) return;
+
+    try {
+      setActionError("");
+      setMarkingIds((prev) => ({ ...prev, [notifId]: true }));
+      await markAsRead(notifId);
+      navigate(destinationPath);
+    } catch (err) {
+      setActionError(
+        err.message || "Failed to mark notification as read before opening."
+      );
+    } finally {
+      setMarkingIds((prev) => {
+        const next = { ...prev };
+        delete next[notifId];
+        return next;
+      });
     }
   };
 
   const handleMarkAllAsRead = async () => {
-    const unread = notifications.filter((n) => n.readAt === null);
-    if (unread.length === 0) return;
+    if (unreadCount === 0 || isMarkingAll) return;
 
     try {
-      await Promise.allSettled(
-        unread.map((n) => apiClient.patch(`/notifications/${n._id || n.id}`))
-      );
-
-      setNotifications((prev) =>
-        prev.map((n) => ({
-          ...n,
-          readAt: n.readAt ?? new Date().toISOString(),
-        }))
-      );
-
-      setToastMessage("All notifications marked as read.");
-      setTimeout(() => {
-        setToastMessage("");
-      }, 3000);
+      setIsMarkingAll(true);
+      setActionError("");
+      await markAllAsRead();
+      if (filter === "UNREAD" && currentPage !== 1) {
+        setCurrentPage(1);
+      }
+      showToast({
+        type: "success",
+        message: "All notifications marked as read.",
+        duration: 3000,
+      });
     } catch (err) {
-      console.error("Failed to mark all as read:", err);
+      setActionError(
+        err.message || "Failed to mark all notifications as read."
+      );
+    } finally {
+      setIsMarkingAll(false);
     }
   };
-
-  const filteredNotifications =
-    filter === "UNREAD"
-      ? notifications.filter((notification) => notification.readAt === null)
-      : notifications;
 
   const getTypeIcon = (type) => {
     switch (type) {
@@ -110,7 +207,7 @@ const Notifications = () => {
       case "PROJECT_UPDATED":
         return <FolderKanban className="w-4 h-4 text-purple-600" />;
       default:
-        return <Bell className="w-4 h-4 text-gray-500" />;
+        return <Bell className="w-4 h-4 text-slate-500" />;
     }
   };
 
@@ -148,27 +245,41 @@ const Notifications = () => {
     return null;
   };
 
-  if (loading) {
-    return (
-      <PageLoader message="Loading notifications..." />
-    );
+  const totalPages = pagination.totalPages ?? 0;
+  const totalMatching = pagination.total ?? notifications.length;
+  const safePage = totalPages > 0 ? Math.min(currentPage, totalPages) : 1;
+  const displayedAllCount = filter === "ALL" ? totalMatching : allCount;
+  const displayedError = actionError || error;
+
+  if (loading && notifications.length === 0) {
+    return <PageLoader message="Loading notifications..." />;
   }
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
-      {/* Toast */}
-      {toastMessage && (
-        <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-sm font-medium text-emerald-800 shadow-xs">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
-
       {/* Error */}
-      {errorMessage && (
-        <div className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 text-sm font-medium text-rose-800 shadow-xs">
-          <span>{errorMessage}</span>
-        </div>
+      {displayedError && (
+        <Alert
+          variant="error"
+          message={displayedError}
+          onDismiss={actionError ? () => setActionError("") : undefined}
+          action={
+            error && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={handleRetry}
+                disabled={loading}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                  <span>Retry</span>
+                </span>
+              </Button>
+            )
+          }
+        />
       )}
 
       {/* Header */}
@@ -177,99 +288,120 @@ const Notifications = () => {
         description="Stay up to date with assignments, comments, and project updates."
         actions={
           unreadCount > 0 && (
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
+              loading={isMarkingAll}
+              loadingText="Marking all..."
               onClick={handleMarkAllAsRead}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition cursor-pointer"
             >
-              <CheckCheck className="w-4 h-4 text-gray-500" />
+              <CheckCheck className="w-4 h-4 text-slate-500" />
               <span>Mark all as read</span>
-            </button>
+            </Button>
           )
         }
       />
 
       {/* Filters */}
-      <div className="flex items-center gap-2 border-b border-gray-200 pb-2">
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
         <button
           type="button"
-          onClick={() => setFilter("ALL")}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${filter === "ALL"
+          onClick={() => handleFilterChange("ALL")}
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
+            filter === "ALL"
               ? "bg-indigo-50 text-indigo-700"
-              : "text-gray-500 hover:text-gray-800"
-            }`}
+              : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+          }`}
         >
-          All ({notifications.length})
+          All{displayedAllCount !== null ? ` (${displayedAllCount})` : ""}
         </button>
 
         <button
           type="button"
-          onClick={() => setFilter("UNREAD")}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${filter === "UNREAD"
+          onClick={() => handleFilterChange("UNREAD")}
+          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
+            filter === "UNREAD"
               ? "bg-indigo-50 text-indigo-700"
-              : "text-gray-500 hover:text-gray-800"
-            }`}
+              : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+          }`}
         >
           Unread ({unreadCount})
         </button>
       </div>
 
       {/* Notification List */}
-      
-      {filteredNotifications.length === 0 ? (
-        
+      {loading ? (
+        <PageLoader message="Loading notifications..." />
+      ) : notifications.length === 0 ? (
         <EmptyState
           icon={Bell}
           title="All caught up!"
           description="There are no notifications matching your current filter."
         />
       ) : (
-        <div className="rounded-2xl border border-gray-200 bg-white shadow-xs overflow-hidden divide-y divide-gray-100">
-          {filteredNotifications.map((notification) => {
-            
+        <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden divide-y divide-slate-100">
+          {notifications.map((notification) => {
             const notifId = notification._id || notification.id;
-            const isRead = notification.readAt !== null;
+            const isRead = Boolean(notification.readAt);
+            const isBusy = Boolean(markingIds[notifId]) || isMarkingAll;
             const relatedLink = getRelatedLink(notification);
 
             return (
               <div
                 key={notifId}
-                className={`p-4 sm:p-5 flex items-start justify-between gap-4 transition ${isRead ? "bg-white" : "bg-indigo-50/30"
-                  }`}
+                className={`p-4 sm:p-5 flex items-start justify-between gap-4 transition ${
+                  isRead ? "bg-white" : "bg-indigo-50/35"
+                }`}
               >
                 <div className="flex items-start gap-3.5 flex-1 min-w-0">
                   {/* Type icon */}
-                  <div className="p-2 rounded-xl bg-gray-50 border border-gray-100 shrink-0">
+                  <div className="p-2 rounded-xl bg-slate-50 border border-slate-100 shrink-0">
                     {getTypeIcon(notification.type)}
                   </div>
 
                   {/* Notification content */}
                   <div className="space-y-1 flex-1 min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-gray-900">
-                        {notification.type ? notification.type.replaceAll("_", " ") : "NOTIFICATION"}
+                      <span className="text-xs font-bold text-slate-900">
+                        {formatNotificationType(notification.type)}
                       </span>
 
                       {!isRead && (
-                        <span className="h-2 w-2 rounded-full bg-indigo-600 shrink-0" />
+                        <>
+                          <span
+                            className="h-2 w-2 rounded-full bg-indigo-600 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span className="sr-only">Unread notification</span>
+                        </>
                       )}
                     </div>
 
-                    <p className="text-xs text-gray-700 leading-relaxed">
+                    <p className="text-sm text-slate-700 leading-relaxed">
                       {notification.message}
                     </p>
 
-                    <div className="flex items-center gap-3 text-[11px] text-gray-400 pt-1">
+                    <div className="flex items-center gap-3 text-xs text-slate-500 pt-1">
                       <span>{formatDate(notification.createdAt)}</span>
 
                       {relatedLink && (
                         <>
-                          <span>&bull;</span>
+                          <span aria-hidden="true">&bull;</span>
                           <Link
                             to={relatedLink.to}
-                            className="text-indigo-600 hover:underline font-semibold"
+                            onClick={(e) =>
+                              handleOpenDestination(
+                                e,
+                                notification,
+                                relatedLink.to
+                              )
+                            }
+                            className="text-indigo-600 hover:underline font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 rounded-sm"
                           >
-                            {relatedLink.label}
+                            {isBusy && !isRead
+                              ? "Opening..."
+                              : relatedLink.label}
                           </Link>
                         </>
                       )}
@@ -281,8 +413,10 @@ const Notifications = () => {
                 {!isRead && (
                   <button
                     type="button"
+                    disabled={isBusy}
                     onClick={() => handleMarkAsRead(notifId)}
-                    className="p-1.5 text-gray-400 hover:text-indigo-600 hover:bg-gray-100 rounded-lg transition shrink-0 cursor-pointer"
+                    aria-label="Mark notification as read"
+                    className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-40"
                     title="Mark as read"
                   >
                     <Check className="w-4 h-4" />
@@ -291,6 +425,44 @@ const Notifications = () => {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Pagination */}
+      {!loading && totalPages > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+          <p className="text-sm text-slate-500">
+            Page {safePage} of {totalPages} ({totalMatching}{" "}
+            {totalMatching === 1 ? "notification" : "notifications"})
+          </p>
+
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={loading || safePage <= 1}
+              onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
+              aria-label="Previous page"
+            >
+              <ChevronLeft className="w-4 h-4" />
+              <span>Previous</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={loading || safePage >= totalPages}
+              onClick={() =>
+                setCurrentPage((page) => Math.min(totalPages, page + 1))
+              }
+              aria-label="Next page"
+            >
+              <span>Next</span>
+              <ChevronRight className="w-4 h-4" />
+            </Button>
+          </div>
         </div>
       )}
     </div>

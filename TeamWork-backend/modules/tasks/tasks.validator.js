@@ -1,111 +1,269 @@
-const ApiError = require("../../utils/ApiError");
+const mongoose = require("mongoose");
+const {
+    sendValidationError,
+    isPlainObject,
+    hasOnlyAllowedFields,
+    parseAndValidateIsoDate
+} = require("../../utils/validationHelpers");
 
-const validateTask = (req, res, next) => {
-    const { name, projectId, status, priority, dueDate } = req.body;
+const ALLOWED_TASK_STATUSES = ["TODO", "IN_PROGRESS", "COMPLETED"];
+const ALLOWED_TASK_PRIORITIES = ["LOW", "MEDIUM", "HIGH"];
+const ALLOWED_SORT_FIELDS = ["name", "dueDate", "priority", "status", "createdAt", "updatedAt"];
+const ALLOWED_SORT_ORDERS = ["asc", "desc"];
+const MAX_DESCRIPTION_LENGTH = 2000;
 
-    if (name === undefined || projectId === undefined || dueDate === undefined) {
-        return res.status(400).json({
-            success: false,
-            message: "Fill all required fields"
-        })
-    }
-    if (typeof name !== "string" || name.trim() === "") {
-        return res.status(400).json({
-            success: false,
-            message: "Invalid name"
-        })
-    }
-    if (typeof dueDate !== "string" || dueDate.trim() === "") {
-        return res.status(400).json({
-            success: false,
-            message: "Invalid Date"
-        })
-    }
-    const allowedFields = ["name", "description", "projectId", "assignedTo", "status", "priority", "dueDate"];
-    const valid = Object.keys(req.body).every(field => allowedFields.includes(field));
+const CREATE_ALLOWED_FIELDS = [
+    "name",
+    "description",
+    "projectId",
+    "assignedTo",
+    "status",
+    "priority",
+    "dueDate"
+];
 
-    if (!valid) {
-        return res.status(403).json({
-            success: false,
-            message: "Invalid field"
-        })
+const UPDATE_ALLOWED_FIELDS = [
+    "name",
+    "description",
+    "assignedTo",
+    "status",
+    "priority",
+    "dueDate"
+];
+
+const ALLOWED_QUERY_PARAMS = [
+    "projectId",
+    "teamId",
+    "status",
+    "priority",
+    "assignedTo",
+    "search",
+    "sortBy",
+    "order",
+    "archived",
+    "page",
+    "limit"
+];
+
+const isPositiveIntegerInput = (value) => {
+    if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (!/^\d+$/.test(trimmed)) {
+            return false;
+        }
+        return Number(trimmed) >= 1;
     }
 
-    const allowedStatus = ["TODO", "IN_PROGRESS", "COMPLETED"];
+    return Number.isInteger(value) && value >= 1;
+};
+
+const validateAndNormalizeTaskFields = (req, res) => {
+    const { name, description, assignedTo, status, priority, dueDate } = req.body;
+
+    if (name !== undefined) {
+        if (typeof name !== "string" || name.trim() === "") {
+            sendValidationError(res, "Invalid task name");
+            return false;
+        }
+        req.body.name = name.trim();
+    }
+
+    if (description !== undefined) {
+        if (typeof description !== "string") {
+            sendValidationError(res, "Invalid description");
+            return false;
+        }
+        const trimmedDescription = description.trim();
+        if (trimmedDescription.length > MAX_DESCRIPTION_LENGTH) {
+            sendValidationError(res, `Description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer`);
+            return false;
+        }
+        req.body.description = trimmedDescription;
+    }
+
+    if (assignedTo !== undefined && assignedTo !== null) {
+        if (typeof assignedTo !== "string" || !mongoose.isValidObjectId(assignedTo.trim())) {
+            sendValidationError(res, "Invalid assignedTo");
+            return false;
+        }
+        req.body.assignedTo = assignedTo.trim();
+    }
+
     if (status !== undefined) {
-        if (!allowedStatus.includes(status)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid status"
-            })
+        if (typeof status !== "string" || !ALLOWED_TASK_STATUSES.includes(status.trim())) {
+            sendValidationError(res, "Invalid status");
+            return false;
         }
+        req.body.status = status.trim();
     }
-    const allowedPriority = ["LOW", "MEDIUM", "HIGH"];
+
     if (priority !== undefined) {
-        if (!allowedPriority.includes(priority)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid priority"
-            })
+        if (typeof priority !== "string" || !ALLOWED_TASK_PRIORITIES.includes(priority.trim())) {
+            sendValidationError(res, "Invalid priority");
+            return false;
         }
-    }
-    next()
-}
-const validateTaskUpdate = (req, res, next) => {
-    const body = req.body;
-
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-        throw new ApiError(400, "Invalid request body");
+        req.body.priority = priority.trim();
     }
 
-    const fields = Object.keys(body);
-
-    if (fields.length === 0) {
-        throw new ApiError(400, "No fields to update");
+    if (dueDate !== undefined) {
+        const validDueDate = parseAndValidateIsoDate(dueDate);
+        if (!validDueDate) {
+            sendValidationError(res, "Invalid dueDate");
+            return false;
+        }
+        req.body.dueDate = validDueDate;
     }
 
-    const allowedFields = [
-        "name",
-        "description",
-        "assignedTo",
-        "status",
-        "priority",
-        "dueDate"
-    ];
+    return true;
+};
 
-    const isValid = fields.every(field =>
-        allowedFields.includes(field)
-    );
+/**
+ * Validate route parameter :taskId as a MongoDB ObjectId.
+ */
+const validateTaskIdParam = (req, res, next) => {
+    const { taskId } = req.params;
+    if (typeof taskId !== "string" || !mongoose.isValidObjectId(taskId.trim())) {
+        return sendValidationError(res, "Invalid taskId");
+    }
 
-    if (!isValid) {
-        throw new ApiError(400, "Invalid field in request body");
+    req.params.taskId = taskId.trim();
+    next();
+};
+
+/**
+ * Validate and normalize payload for creating a task.
+ */
+const validateTask = (req, res, next) => {
+    if (!isPlainObject(req.body)) {
+        return sendValidationError(res, "Invalid request body");
+    }
+
+    if (!hasOnlyAllowedFields(req.body, CREATE_ALLOWED_FIELDS)) {
+        return sendValidationError(res, "Invalid field in request body");
+    }
+
+    const { name, projectId, dueDate } = req.body;
+
+    if (name === undefined) {
+        return sendValidationError(res, "Task name is required");
+    }
+
+    if (projectId === undefined) {
+        return sendValidationError(res, "projectId is required");
+    }
+
+    if (typeof projectId !== "string" || !mongoose.isValidObjectId(projectId.trim())) {
+        return sendValidationError(res, "Invalid projectId");
+    }
+    req.body.projectId = projectId.trim();
+
+    if (dueDate === undefined) {
+        return sendValidationError(res, "dueDate is required");
+    }
+
+    if (!validateAndNormalizeTaskFields(req, res)) {
+        return;
     }
 
     next();
 };
-const validateSort = (req, res, next) => {
-    const allowedSortFields = [
-        "name",
-        "dueDate",
-        "priority",
-        "status",
-        "createdAt"
-    ];
-    const allowedOrder = ['asc', 'desc'];
 
-    const {sortBy, order} = req.query;
-    if(sortBy){
-        const isValid = allowedSortFields.includes(sortBy);
-        if(!isValid){
-            throw new ApiError(400, "Invalid sort field")
-        }
+/**
+ * Validate and normalize payload for updating a task.
+ */
+const validateTaskUpdate = (req, res, next) => {
+    if (!isPlainObject(req.body)) {
+        return sendValidationError(res, "Invalid request body");
     }
 
-    if(order){
-        if(!allowedOrder.includes(order)){
-            throw new ApiError(400, "Invalid order")
-        }
+    if (Object.keys(req.body).length === 0) {
+        return sendValidationError(res, "At least one field must be provided to update");
     }
-     next()
-}
-module.exports = { validateTask, validateTaskUpdate }
+
+    if (!hasOnlyAllowedFields(req.body, UPDATE_ALLOWED_FIELDS)) {
+        return sendValidationError(res, "Invalid field in request body");
+    }
+
+    if (!validateAndNormalizeTaskFields(req, res)) {
+        return;
+    }
+
+    next();
+};
+
+/**
+ * Validate query parameters on GET /api/v1/tasks without mutating Express 5 req.query.
+ */
+const validateTaskQuery = (req, res, next) => {
+    const queryKeys = Object.keys(req.query);
+    if (!queryKeys.every((key) => ALLOWED_QUERY_PARAMS.includes(key))) {
+        return sendValidationError(res, "Invalid query parameter");
+    }
+
+    const {
+        page,
+        limit,
+        status,
+        priority,
+        assignedTo,
+        search,
+        sortBy,
+        order,
+        projectId,
+        teamId,
+        archived
+    } = req.query;
+
+    if (projectId !== undefined && (typeof projectId !== "string" || !mongoose.isValidObjectId(projectId.trim()))) {
+        return sendValidationError(res, "Invalid projectId");
+    }
+
+    if (teamId !== undefined && (typeof teamId !== "string" || !mongoose.isValidObjectId(teamId.trim()))) {
+        return sendValidationError(res, "Invalid teamId");
+    }
+
+    if (status !== undefined && (typeof status !== "string" || !ALLOWED_TASK_STATUSES.includes(status.trim()))) {
+        return sendValidationError(res, "Invalid status");
+    }
+
+    if (priority !== undefined && (typeof priority !== "string" || !ALLOWED_TASK_PRIORITIES.includes(priority.trim()))) {
+        return sendValidationError(res, "Invalid priority");
+    }
+
+    if (assignedTo !== undefined && (typeof assignedTo !== "string" || !mongoose.isValidObjectId(assignedTo.trim()))) {
+        return sendValidationError(res, "Invalid assignedTo");
+    }
+
+    if (search !== undefined && typeof search !== "string") {
+        return sendValidationError(res, "Invalid search");
+    }
+
+    if (archived !== undefined && (typeof archived !== "string" || !["true", "false"].includes(archived.trim()))) {
+        return sendValidationError(res, "Invalid archived filter");
+    }
+
+    if (sortBy !== undefined && (typeof sortBy !== "string" || !ALLOWED_SORT_FIELDS.includes(sortBy.trim()))) {
+        return sendValidationError(res, "Invalid sort field");
+    }
+
+    if (order !== undefined && (typeof order !== "string" || !ALLOWED_SORT_ORDERS.includes(order.trim()))) {
+        return sendValidationError(res, "Invalid sort order");
+    }
+
+    if (page !== undefined && !isPositiveIntegerInput(page)) {
+        return sendValidationError(res, "Invalid pagination parameters");
+    }
+
+    if (limit !== undefined && !isPositiveIntegerInput(limit)) {
+        return sendValidationError(res, "Invalid pagination parameters");
+    }
+
+    next();
+};
+
+module.exports = {
+    validateTaskIdParam,
+    validateTask,
+    validateTaskUpdate,
+    validateTaskQuery
+};

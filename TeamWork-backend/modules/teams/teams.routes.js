@@ -2,31 +2,43 @@ const express = require('express');
 const { create, 
     list, 
     team, 
-    update, 
+    update,
+    remove,
     invitation, 
-    listInvitations, 
+    listInvitations,
+    cancel,
     accept, 
     getMembers, 
-    updateRole, 
+    updateRole,
+    transfer,
     leave, 
     deleteMember,
      archive,
       unarchive } = require('./teams.controller');
 const authenticate = require('../../middleware/auth.middleware');
-const { validateRole } = require('../teams/teams.validator');
+const {
+    validateCreateTeam,
+    validateUpdateTeam,
+    validateCreateInvitation,
+    validateRole,
+    validateTransferOwnership
+} = require('../teams/teams.validator');
 const router = express.Router();
 
-router.post('/', authenticate, create);
+router.post('/', authenticate, validateCreateTeam, create);
 router.get('/', authenticate, list);
 router.get('/:id', authenticate, team);
-router.patch('/:id', authenticate, update);
+router.patch('/:id', authenticate, validateUpdateTeam, update);
+router.delete('/:id', authenticate, remove);
 
-router.post('/:id/invitation', authenticate, invitation);
+router.post('/:id/invitation', authenticate, validateCreateInvitation, invitation);
 router.get('/:id/invitations', authenticate, listInvitations);
+router.delete('/:id/invitations/:invitationId', authenticate, cancel);
 router.post('/invitations/:code/accept', authenticate, accept);
 
 router.get('/:id/members', authenticate, getMembers);
 router.patch('/:id/members/:memberId', authenticate, validateRole, updateRole);
+router.post('/:id/transfer-ownership', authenticate, validateTransferOwnership, transfer);
 router.patch('/:id/archive', authenticate, archive);
 router.patch('/:id/unarchive', authenticate, unarchive);
 router.delete('/:id/members/me', authenticate, leave)

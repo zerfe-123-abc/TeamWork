@@ -4,14 +4,24 @@ const BASE_URL = (
   "http://localhost:3500/api/v1"
 ).replace(/\/$/, "");
 
+let unauthorizedHandler = null;
+
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = typeof handler === "function" ? handler : null;
+}
+
+const CREDENTIAL_ENDPOINTS = new Set(["/auth/login", "/auth/password"]);
+
 async function request(endpoint, options = {}) {
   const normalizedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
   const url = `${BASE_URL}${normalizedEndpoint}`;
+  const { skipUnauthorizedHandler = false, ...fetchOptions } = options;
 
+  const isFormData = fetchOptions.body instanceof FormData;
   const headers = {
-    "Content-Type": "application/json",
     Accept: "application/json",
-    ...options.headers,
+    ...(isFormData ? {} : { "Content-Type": "application/json" }),
+    ...fetchOptions.headers,
   };
 
   const token = localStorage.getItem("token");
@@ -20,11 +30,11 @@ async function request(endpoint, options = {}) {
   }
 
   const config = {
-    ...options,
+    ...fetchOptions,
     headers,
   };
 
-  if (config.body && typeof config.body === "object" && !(config.body instanceof FormData)) {
+  if (config.body && typeof config.body === "object" && !isFormData) {
     config.body = JSON.stringify(config.body);
   }
 
@@ -37,6 +47,15 @@ async function request(endpoint, options = {}) {
       : await response.text();
 
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      !skipUnauthorizedHandler &&
+      !CREDENTIAL_ENDPOINTS.has(normalizedEndpoint) &&
+      unauthorizedHandler
+    ) {
+      unauthorizedHandler();
+    }
+
     const errorMessage =
       (data && typeof data === "object" && (data.message || data.error)) ||
       `HTTP error ${response.status}: ${response.statusText}`;

@@ -5,12 +5,18 @@ import './index.css'
 import App from './App.jsx'
 
 import { AuthProvider } from './context/AuthContext.jsx'
+import { NotificationProvider } from './context/NotificationContext.jsx'
+import { ToastProvider } from './context/ToastContext.jsx'
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BrowserRouter>
       <AuthProvider>
-      <App />
-    </AuthProvider>
-  </BrowserRouter>
+        <NotificationProvider>
+          <ToastProvider>
+            <App />
+          </ToastProvider>
+        </NotificationProvider>
+      </AuthProvider>
+    </BrowserRouter>
   </StrictMode>
 )

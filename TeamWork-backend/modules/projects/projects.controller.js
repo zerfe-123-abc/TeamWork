@@ -2,15 +2,15 @@ const { createProject, getMyProjects, getOneProject, updateProject, deleteProjec
 
 const create = async (req, res) => {
     const userId = req.user._id;
-    const {name, description, teamId, dueDate} = req.body;
+    const { name, description, teamId, dueDate, status } = req.body;
 
-    const project = await createProject(userId, name, description, teamId, dueDate);
+    const project = await createProject(userId, name, description, teamId, dueDate, status);
 
     res.status(201).json({
         success: true,
-        data:{project}
+        data: { project }
     });
-}
+};
 const getProjects = async (req, res) => {
     const userId = req.user._id;
 
@@ -36,15 +36,21 @@ const getProject = async (req, res) => {
 const update = async (req, res) => {
     const userId = req.user._id;
     const projectId = req.params.projectId;
-    const updateData = req.body;
-    
+    const { name, description, status, dueDate } = req.body;
+    const updateData = {};
+
+    if (name !== undefined) updateData.name = name;
+    if (description !== undefined) updateData.description = description;
+    if (status !== undefined) updateData.status = status;
+    if (dueDate !== undefined) updateData.dueDate = dueDate;
+
     const updatedProject = await updateProject(userId, projectId, updateData);
 
     res.status(200).json({
         success: true,
-        data : { updatedProject }
-    })
-}
+        data: { updatedProject }
+    });
+};
 const removeProject = async (req, res) => {
     const userId = req.user._id;
     const projectId = req.params.projectId;
@@ -57,16 +63,16 @@ const removeProject = async (req, res) => {
     })
 }
 const restore = async (req, res) => {
-   const userId = req.user._id;
-   const projectId = req.params.projectId;
+    const userId = req.user._id;
+    const projectId = req.params.projectId;
 
-   const restoredProject = await restoreProject(userId, projectId);
+    const restoredProject = await restoreProject(userId, projectId);
 
     res.status(200).json({
         success: true,
         message: "Project restored successfully",
-        restoredProject
+        restoredProject,
+        data: { restoredProject }
     });
-
-}
+};
 module.exports= {create, getProjects, getProject, update, removeProject, restore}

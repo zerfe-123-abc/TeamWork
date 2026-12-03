@@ -1,50 +1,95 @@
-import { useMemo, useState, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { useMemo, useState, useEffect, useRef } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Plus,
   Search,
   Filter,
   Calendar,
-  CheckCircle2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
   Users,
+  Archive,
+  ArchiveRestore,
+  Edit,
 } from "lucide-react";
 import apiClient from "../api/client";
+import { useAuth } from "../context/useAuth";
+import { useToast } from "../context/useToast";
+import { getInputClasses } from "../utils/uiClasses";
 
+import Alert from "../components/ui/Alert";
+import Avatar from "../components/ui/Avatar";
+import Button from "../components/ui/Button";
+import ConfirmDialog from "../components/ui/ConfirmDialog";
+import EmptyState from "../components/ui/EmptyState";
+import Modal from "../components/ui/Modal";
+import PageHeader from "../components/ui/PageHeader";
 import PageLoader from "../components/ui/PageLoader";
+import PriorityBadge from "../components/ui/PriorityBadge";
+import StatusBadge from "../components/ui/StatusBadge";
+import TaskForm from "../components/TaskForm";
+
 const ITEMS_PER_PAGE = 5;
 
+const fetchPaginatedTeamTasks = async ({
+  teamId,
+  viewMode,
+  page,
+  search,
+  status,
+  priority,
+  assignedTo,
+  sortBy,
+}) => {
+  const params = new URLSearchParams();
+  params.set("teamId", teamId);
+  params.set("page", String(page));
+  params.set("limit", String(ITEMS_PER_PAGE));
 
-const getInitials = (name = "") => {
-  return name
-    .split(" ")
-    .filter(Boolean)
-    .map((part) => part[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase() || "U";
-};
-
-const getAvatarColor = (id = "") => {
-  const colors = [
-    "bg-blue-100 text-blue-700",
-    "bg-purple-100 text-purple-700",
-    "bg-green-100 text-green-700",
-    "bg-orange-100 text-orange-700",
-    "bg-pink-100 text-pink-700",
-    "bg-cyan-100 text-cyan-700",
-  ];
-
-  const str = id ? id.toString() : "user";
-  let total = 0;
-  for (let i = 0; i < str.length; i++) {
-    total += str.charCodeAt(i);
+  if (viewMode === "archived") {
+    params.set("archived", "true");
+  }
+  if (search) {
+    params.set("search", search);
+  }
+  if (status !== "ALL") {
+    params.set("status", status);
+  }
+  if (priority !== "ALL") {
+    params.set("priority", priority);
+  }
+  if (assignedTo !== "ALL") {
+    params.set("assignedTo", assignedTo);
+  }
+  if (sortBy) {
+    params.set("sortBy", sortBy);
+    params.set("order", sortBy === "createdAt" ? "desc" : "asc");
   }
 
-  return colors[total % colors.length];
+  const res = await apiClient.get(`/tasks?${params.toString()}`);
+  const fetchedTasks = res?.data?.tasks ?? res?.data ?? [];
+  const normalizedTasks = Array.isArray(fetchedTasks) ? fetchedTasks : [];
+  const serverPagination = res?.data?.pagination;
+
+  return {
+    tasks: normalizedTasks,
+    pagination: serverPagination
+      ? {
+          page: serverPagination.page ?? page,
+          limit: serverPagination.limit ?? ITEMS_PER_PAGE,
+          total: serverPagination.total ?? normalizedTasks.length,
+          totalPages: serverPagination.totalPages ?? 0,
+        }
+      : {
+          page,
+          limit: ITEMS_PER_PAGE,
+          total: normalizedTasks.length,
+          totalPages: normalizedTasks.length > 0 ? 1 : 0,
+        },
+  };
 };
+
 
 const formatDate = (date) => {
   if (!date) return "No date";
@@ -66,54 +111,74 @@ const isOverdue = (date, status) => {
 
 
 const Tasks = () => {
-  const [currentUser, setCurrentUser] = useState(null);
+  const navigate = useNavigate();
+  const { user: currentUser } = useAuth();
+  const { showToast } = useToast();
   const [availableTeams, setAvailableTeams] = useState([]);
   const [projectsList, setProjectsList] = useState([]);
   const [tasksList, setTasksList] = useState([]);
   const [teamMembers, setTeamMembers] = useState([]);
 
-  const [selectedTeamId, setSelectedTeamId] = useState(null);
+  const [selectedTeamId, setSelectedTeamId] = useState(
+    localStorage.getItem("selectedTeamId") || ""
+  );
+  const [viewMode, setViewMode] = useState("active"); // "active" | "archived"
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [priorityFilter, setPriorityFilter] = useState("ALL");
   const [assigneeFilter, setAssigneeFilter] = useState("ALL");
 
   const [sortBy, setSortBy] = useState("dueDate");
   const [currentPage, setCurrentPage] = useState(1);
+  const [pagination, setPagination] = useState({
+    page: 1,
+    limit: ITEMS_PER_PAGE,
+    total: 0,
+    totalPages: 0,
+  });
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState("");
+  const [editingTask, setEditingTask] = useState(null);
+  const [modalError, setModalError] = useState("");
+  const [taskToArchive, setTaskToArchive] = useState(null);
+  const [taskToRestore, setTaskToRestore] = useState(null);
+
+  const [errorMessage, setErrorMessage] = useState("");
+  const [tasksError, setTasksError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [tasksLoading, setTasksLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const latestTasksRequestIdRef = useRef(0);
 
   // -------------------------------------------------------
-  // Initial load
+  // Initial load (teams and projects)
   // -------------------------------------------------------
 
   useEffect(() => {
     let isMounted = true;
 
-    const loadData = async () => {
+    const loadInitialData = async () => {
       try {
-        const [userRes, teamsRes, projectsRes, tasksRes] =
-          await Promise.allSettled([
-            apiClient.get("/auth/me"),
-            apiClient.get("/teams"),
-            apiClient.get("/projects"),
-            apiClient.get("/tasks"),
-          ]);
+        setLoading(true);
+        setErrorMessage("");
+
+        const [teamsRes, projectsRes] = await Promise.allSettled([
+          apiClient.get("/teams"),
+          apiClient.get("/projects"),
+        ]);
 
         if (!isMounted) return;
 
-        if (userRes.status === "fulfilled" && userRes.value?.data?.user) {
-          setCurrentUser(userRes.value.data.user);
-        }
+        const errors = [];
 
         let teams = [];
         if (teamsRes.status === "fulfilled") {
           const payload = teamsRes.value?.data?.teams ?? teamsRes.value?.data ?? [];
           teams = Array.isArray(payload) ? payload : [];
+        } else {
+          errors.push(teamsRes.reason?.message || "Failed to load teams.");
         }
         setAvailableTeams(teams);
 
@@ -121,39 +186,67 @@ const Tasks = () => {
         if (projectsRes.status === "fulfilled") {
           const payload = projectsRes.value?.data?.projects ?? projectsRes.value?.data ?? [];
           projects = Array.isArray(payload) ? payload : [];
+        } else {
+          errors.push(projectsRes.reason?.message || "Failed to load projects.");
         }
         setProjectsList(projects);
 
-        let tasks = [];
-        if (tasksRes.status === "fulfilled") {
-          const payload = tasksRes.value?.data?.tasks ?? tasksRes.value?.data ?? [];
-          tasks = Array.isArray(payload) ? payload : [];
+        if (errors.length > 0) {
+          setErrorMessage(errors.join(" • "));
         }
-        setTasksList(tasks);
 
         if (teams.length > 0) {
-          setSelectedTeamId((prev) => {
-            const exists = teams.some((t) => (t._id || t.id) === prev);
-            return exists ? prev : (teams[0]._id || teams[0].id);
-          });
+          const savedTeamId = localStorage.getItem("selectedTeamId") || "";
+          const exists = teams.some((t) => (t._id || t.id) === savedTeamId);
+          const nextTeamId = exists ? savedTeamId : (teams[0]._id || teams[0].id);
+          setSelectedTeamId(nextTeamId);
+          localStorage.setItem("selectedTeamId", nextTeamId);
         } else {
-          setSelectedTeamId(null);
+          setSelectedTeamId("");
+          localStorage.removeItem("selectedTeamId");
+          setTasksList([]);
+          setPagination({
+            page: 1,
+            limit: ITEMS_PER_PAGE,
+            total: 0,
+            totalPages: 0,
+          });
         }
       } catch (err) {
-        console.error("Failed to load tasks page data:", err);
+        if (isMounted) {
+          setErrorMessage(err.message || "Failed to load task board.");
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
     };
 
-    loadData();
+    loadInitialData();
     return () => {
       isMounted = false;
     };
   }, []);
 
   // -------------------------------------------------------
-  // Fetch members when team changes
+  // Debounce search input & reset to page 1 cleanly
+  // -------------------------------------------------------
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed === debouncedSearch) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      setDebouncedSearch(trimmed);
+      setCurrentPage(1);
+    }, trimmed ? 200 : 0);
+
+    return () => clearTimeout(timer);
+  }, [searchQuery, debouncedSearch]);
+
+  // -------------------------------------------------------
+  // Load team members when selectedTeamId changes
   // -------------------------------------------------------
 
   useEffect(() => {
@@ -162,23 +255,100 @@ const Tasks = () => {
     }
 
     let isMounted = true;
-    apiClient
-      .get(`/teams/${selectedTeamId}/members`)
-      .then((res) => {
-        if (isMounted) {
-          const membersPayload = res.data?.members ?? res.data ?? [];
-          setTeamMembers(Array.isArray(membersPayload) ? membersPayload : []);
-        }
-      })
-      .catch((err) => {
-        console.error("Failed to load team members:", err);
-        if (isMounted) setTeamMembers([]);
-      });
 
+    const loadTeamMembers = async () => {
+      try {
+        setTeamMembers([]);
+        const res = await apiClient.get(`/teams/${selectedTeamId}/members`);
+        if (!isMounted) return;
+        const membersPayload = res?.data?.members ?? res?.data ?? [];
+        setTeamMembers(Array.isArray(membersPayload) ? membersPayload : []);
+      } catch (err) {
+        if (!isMounted) return;
+        setTeamMembers([]);
+        setErrorMessage(err.message || "Failed to load team members.");
+      }
+    };
+
+    loadTeamMembers();
     return () => {
       isMounted = false;
     };
   }, [selectedTeamId]);
+
+  // -------------------------------------------------------
+  // Load paginated, server-filtered tasks for the active team
+  // -------------------------------------------------------
+
+  useEffect(() => {
+    if (!selectedTeamId) {
+      return;
+    }
+
+    const requestId = ++latestTasksRequestIdRef.current;
+    let isCancelled = false;
+
+    const loadTasks = async () => {
+      let willRedirectPage = false;
+
+      try {
+        setTasksLoading(true);
+        setTasksError("");
+
+        const { tasks, pagination: nextPagination } = await fetchPaginatedTeamTasks({
+          teamId: selectedTeamId,
+          viewMode,
+          page: currentPage,
+          search: debouncedSearch,
+          status: statusFilter,
+          priority: priorityFilter,
+          assignedTo: assigneeFilter,
+          sortBy,
+        });
+
+        if (isCancelled || requestId !== latestTasksRequestIdRef.current) return;
+
+        if (nextPagination.totalPages > 0 && currentPage > nextPagination.totalPages) {
+          willRedirectPage = true;
+          setCurrentPage(nextPagination.totalPages);
+          return;
+        }
+
+        setTasksList(tasks);
+        setPagination(nextPagination);
+        setTasksError("");
+      } catch (err) {
+        if (isCancelled || requestId !== latestTasksRequestIdRef.current) return;
+        setTasksList([]);
+        setPagination({
+          page: 1,
+          limit: ITEMS_PER_PAGE,
+          total: 0,
+          totalPages: 0,
+        });
+        setTasksError(err.message || "Failed to load team tasks.");
+      } finally {
+        if (!isCancelled && requestId === latestTasksRequestIdRef.current && !willRedirectPage) {
+          setTasksLoading(false);
+        }
+      }
+    };
+
+    loadTasks();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [
+    selectedTeamId,
+    viewMode,
+    currentPage,
+    debouncedSearch,
+    statusFilter,
+    priorityFilter,
+    assigneeFilter,
+    sortBy,
+  ]);
 
   const selectedTeam = useMemo(() => {
     return (
@@ -188,8 +358,10 @@ const Tasks = () => {
     );
   }, [availableTeams, selectedTeamId]);
 
+  const isTeamArchived = Boolean(selectedTeam?.archivedAt);
+
   // -------------------------------------------------------
-  // Team projects
+  // Team projects (active only for creating tasks)
   // -------------------------------------------------------
 
   const availableProjects = useMemo(() => {
@@ -228,37 +400,56 @@ const Tasks = () => {
   }, [teamMembers]);
 
   // -------------------------------------------------------
-  // Current user's membership
+  // Current user's membership & task permissions
   // -------------------------------------------------------
 
+  const currentUserId = currentUser?.id || currentUser?._id;
+
   const currentUserMembership = useMemo(() => {
-    if (!currentUser) return null;
-    const currentId = currentUser.id || currentUser._id;
+    if (!currentUserId) return null;
     return teamMembers.find((member) => {
       const memberUserId =
         member.user?._id || member.user?.id || member.user;
       return (
-        memberUserId?.toString() === currentId?.toString() &&
+        memberUserId?.toString() === currentUserId?.toString() &&
         member.leftAt === null
       );
     });
-  }, [teamMembers, currentUser]);
+  }, [teamMembers, currentUserId]);
 
-  const canCreateTask = Boolean(currentUserMembership);
+  const currentTeamRole =
+    selectedTeam?.myRole || selectedTeam?.role || currentUserMembership?.role || "MEMBER";
+  const isTeamAdminOrOwner =
+    Boolean(currentUserMembership) && ["OWNER", "ADMIN"].includes(currentTeamRole);
+  const canCreateTask = Boolean(currentUserMembership) && !isTeamArchived;
 
-  // -------------------------------------------------------
-  // New task state
-  // -------------------------------------------------------
+  const isParentProjectArchived = (task) => {
+    if (typeof task.project === "object" && task.project !== null && task.project.archivedAt !== undefined) {
+      return Boolean(task.project.archivedAt);
+    }
+    const taskProjectId = task.project?._id || task.project?.id || task.project;
+    const matched = projectsList.find(
+      (p) => (p._id || p.id)?.toString() === taskProjectId?.toString()
+    );
+    return Boolean(matched?.archivedAt);
+  };
 
-  const [newTask, setNewTask] = useState({
-    name: "",
-    description: "",
-    project: "",
-    assignedTo: null,
-    status: "TODO",
-    priority: "MEDIUM",
-    dueDate: "",
-  });
+  const canManageTaskLifecycle = (task) =>
+    isTeamAdminOrOwner && !isTeamArchived && !isParentProjectArchived(task);
+
+  const canEditTask = (task) => {
+    if (!currentUserMembership || isTeamArchived || isParentProjectArchived(task) || task.archivedAt) {
+      return false;
+    }
+    if (isTeamAdminOrOwner) return true;
+    const creatorId = task.createdBy?._id || task.createdBy?.id || task.createdBy;
+    const assigneeId = task.assignedTo?._id || task.assignedTo?.id || task.assignedTo;
+    return Boolean(
+      currentUserId &&
+      (creatorId?.toString() === currentUserId.toString() ||
+        assigneeId?.toString() === currentUserId.toString())
+    );
+  };
 
   // -------------------------------------------------------
   // Change selected team
@@ -266,240 +457,177 @@ const Tasks = () => {
 
   const handleTeamChange = (teamId) => {
     setSelectedTeamId(teamId);
+    localStorage.setItem("selectedTeamId", teamId);
 
-    const teamProjects = projectsList.filter((project) => {
-      const pTeamId =
-        project.team?._id || project.team?.id || project.team;
-      return (
-        pTeamId?.toString() === teamId?.toString() &&
-        project.archivedAt === null
-      );
-    });
-
-    setNewTask((prev) => ({
-      ...prev,
-      project: teamProjects[0]?._id || teamProjects[0]?.id || "",
-      assignedTo: null,
-    }));
-
-    // Reset filters
+    // Reset filters, pagination, and previous team's tasks immediately
     setSearchQuery("");
+    setDebouncedSearch("");
     setStatusFilter("ALL");
     setPriorityFilter("ALL");
     setAssigneeFilter("ALL");
     setCurrentPage(1);
+    setTasksList([]);
+    setPagination({
+      page: 1,
+      limit: ITEMS_PER_PAGE,
+      total: 0,
+      totalPages: 0,
+    });
+    setErrorMessage("");
+    setTasksError("");
   };
 
+  const totalTasks = pagination.total ?? tasksList.length;
+  const totalPages = pagination.totalPages ?? 0;
+  const safeCurrentPage = totalPages > 0 ? Math.min(currentPage, totalPages) : 1;
+
   // -------------------------------------------------------
-  // Filter + sort tasks
+  // Create, Edit, Archive & Restore tasks
   // -------------------------------------------------------
 
-  const filteredTasks = useMemo(() => {
-    let result = tasksList.filter((task) => task.archivedAt === null);
+  const refreshTeamTasks = async (pageOverride = currentPage) => {
+    if (!selectedTeamId) return;
 
-    // Filter by selected team via task's project
-    result = result.filter((task) => {
-      const taskProjectId =
-        task.project?._id || task.project?.id || task.project;
+    const requestId = ++latestTasksRequestIdRef.current;
+    let willRedirectPage = false;
 
-      const project = projectsList.find(
-        (p) => (p._id || p.id)?.toString() === taskProjectId?.toString()
-      );
+    try {
+      setTasksLoading(true);
+      setTasksError("");
 
-      const pTeamId = project?.team?._id || project?.team?.id || project?.team;
-      return pTeamId?.toString() === selectedTeamId?.toString();
-    });
-
-    // Search
-    if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-
-      result = result.filter((task) => {
-        const taskProjectId =
-          task.project?._id || task.project?.id || task.project;
-        const project = projectsList.find(
-          (p) => (p._id || p.id)?.toString() === taskProjectId?.toString()
-        );
-
-        const assigneeId =
-          task.assignedTo?._id || task.assignedTo?.id || task.assignedTo;
-        const assignee = activeTeamMembers.find(
-          (m) => m.user?.id?.toString() === assigneeId?.toString()
-        );
-
-        const taskName = task.name?.toLowerCase() || "";
-        const taskDesc = task.description?.toLowerCase() || "";
-        const projectName = project?.name?.toLowerCase() || "";
-        const assigneeName = (task.assignedTo?.name || assignee?.user?.name || "").toLowerCase();
-
-        return (
-          taskName.includes(query) ||
-          taskDesc.includes(query) ||
-          projectName.includes(query) ||
-          assigneeName.includes(query)
-        );
+      const { tasks, pagination: nextPagination } = await fetchPaginatedTeamTasks({
+        teamId: selectedTeamId,
+        viewMode,
+        page: pageOverride,
+        search: debouncedSearch,
+        status: statusFilter,
+        priority: priorityFilter,
+        assignedTo: assigneeFilter,
+        sortBy,
       });
+
+      if (requestId !== latestTasksRequestIdRef.current) return;
+
+      if (nextPagination.totalPages > 0 && pageOverride > nextPagination.totalPages) {
+        willRedirectPage = true;
+        setCurrentPage(nextPagination.totalPages);
+        return;
+      }
+
+      setTasksList(tasks);
+      setPagination(nextPagination);
+      setTasksError("");
+    } catch (err) {
+      if (requestId !== latestTasksRequestIdRef.current) return;
+      setTasksError(err.message || "Failed to refresh team tasks.");
+    } finally {
+      if (requestId === latestTasksRequestIdRef.current && !willRedirectPage) {
+        setTasksLoading(false);
+      }
     }
+  };
 
-    // Status
-    if (statusFilter !== "ALL") {
-      result = result.filter((task) => task.status === statusFilter);
-    }
-
-    // Priority
-    if (priorityFilter !== "ALL") {
-      result = result.filter((task) => task.priority === priorityFilter);
-    }
-
-    // Assignee
-    if (assigneeFilter !== "ALL") {
-      result = result.filter((task) => {
-        const assigneeId =
-          task.assignedTo?._id || task.assignedTo?.id || task.assignedTo;
-        return assigneeId?.toString() === assigneeFilter?.toString();
-      });
-    }
-
-    // Sort
-    result.sort((a, b) => {
-      if (sortBy === "dueDate") {
-        if (!a.dueDate) return 1;
-        if (!b.dueDate) return -1;
-        return new Date(a.dueDate) - new Date(b.dueDate);
-      }
-
-      if (sortBy === "createdAt") {
-        return new Date(b.createdAt) - new Date(a.createdAt);
-      }
-
-      if (sortBy === "name") {
-        return (a.name || "").localeCompare(b.name || "");
-      }
-
-      if (sortBy === "priority") {
-        const priorityOrder = {
-          HIGH: 1,
-          MEDIUM: 2,
-          LOW: 3,
-        };
-        return (
-          (priorityOrder[a.priority] || 99) -
-          (priorityOrder[b.priority] || 99)
-        );
-      }
-
-      if (sortBy === "status") {
-        return (a.status || "").localeCompare(b.status || "");
-      }
-
-      return 0;
-    });
-
-    return result;
-  }, [
-    tasksList,
-    projectsList,
-    selectedTeamId,
-    searchQuery,
-    statusFilter,
-    priorityFilter,
-    assigneeFilter,
-    sortBy,
-    activeTeamMembers,
-  ]);
-
-  // -------------------------------------------------------
-  // Pagination
-  // -------------------------------------------------------
-
-  const totalPages = Math.max(1, Math.ceil(filteredTasks.length / ITEMS_PER_PAGE));
-  const safeCurrentPage = Math.min(currentPage, totalPages);
-  const paginatedTasks = filteredTasks.slice(
-    (safeCurrentPage - 1) * ITEMS_PER_PAGE,
-    safeCurrentPage * ITEMS_PER_PAGE
-  );
-
-  // -------------------------------------------------------
-  // Create task
-  // -------------------------------------------------------
-
-  const handleCreateTask = async (e) => {
-    e.preventDefault();
-
+  const handleCreateTask = async (payload) => {
     if (!canCreateTask) {
-      setToastMessage("You must be an active member of this team.");
-      return;
-    }
-
-    if (!newTask.name.trim()) {
-      setToastMessage("Task name is required.");
-      return;
-    }
-
-    if (!newTask.project) {
-      setToastMessage("Please select a project.");
-      return;
-    }
-
-    if (!newTask.dueDate) {
-      setToastMessage("Due date is required.");
+      setModalError(
+        isTeamArchived
+          ? "Archived teams are read-only."
+          : "You must be an active member of this team."
+      );
       return;
     }
 
     try {
       setIsSubmitting(true);
+      setModalError("");
 
-      const payload = {
-        name: newTask.name.trim(),
-        description: newTask.description?.trim() || "",
-        projectId: newTask.project,
-        status: newTask.status,
-        priority: newTask.priority,
-        dueDate: newTask.dueDate,
-      };
-
-      if (newTask.assignedTo) {
-        payload.assignedTo = newTask.assignedTo;
-      }
-
-      const res = await apiClient.post("/tasks", payload);
-      const created = res.data?.task || res.data;
-
-      // Refresh task list from backend
-      const tasksRes = await apiClient.get("/tasks");
-      const fetchedTasks = tasksRes.data?.tasks ?? tasksRes.data ?? [];
-      setTasksList(Array.isArray(fetchedTasks) ? fetchedTasks : [created, ...tasksList]);
+      await apiClient.post("/tasks", payload);
 
       setIsCreateModalOpen(false);
-
-      setCurrentPage(1);
-      setToastMessage("Task created successfully.");
+      setModalError("");
+      if (currentPage !== 1) {
+        setCurrentPage(1);
+      } else {
+        await refreshTeamTasks(1);
+      }
+      showToast("success", "Task created successfully.");
     } catch (err) {
-      setToastMessage(err.message || "Failed to create task.");
+      setModalError(err.message || "Failed to create task.");
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // -------------------------------------------------------
-  // Archive task
-  // -------------------------------------------------------
+  const handleUpdateTask = async (payload) => {
+    if (!editingTask) return;
 
-  const handleArchiveTask = async (taskId) => {
+    const editId = editingTask._id || editingTask.id;
+    const initialAssigneeId = (
+      editingTask.assignedTo?._id ||
+      editingTask.assignedTo?.id ||
+      editingTask.assignedTo ||
+      ""
+    ).toString();
+    const submittedAssigneeId = payload.assignedTo ? payload.assignedTo.toString() : "";
+    const assigneeIsActive =
+      !submittedAssigneeId ||
+      activeTeamMembers.some((m) => m.user.id.toString() === submittedAssigneeId);
+
+    const patchBody = {
+      name: payload.name,
+      description: payload.description,
+      status: payload.status,
+      priority: payload.priority,
+      dueDate: payload.dueDate,
+    };
+    if (submittedAssigneeId !== initialAssigneeId || assigneeIsActive) {
+      patchBody.assignedTo = payload.assignedTo;
+    }
+
     try {
-      await apiClient.delete(`/tasks/${taskId}`);
+      setIsSubmitting(true);
+      setModalError("");
 
-      setTasksList((prev) =>
-        prev.map((task) =>
-          (task._id || task.id) === taskId
-            ? { ...task, archivedAt: new Date().toISOString() }
-            : task
-        )
-      );
+      await apiClient.patch(`/tasks/${editId}`, patchBody);
+      await refreshTeamTasks();
 
-      setToastMessage("Task archived.");
+      setEditingTask(null);
+      setModalError("");
+      showToast("success", "Task updated successfully.");
     } catch (err) {
-      setToastMessage(err.message || "Failed to archive task.");
+      setModalError(err.message || "Failed to update task.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleConfirmArchiveTask = async () => {
+    if (!taskToArchive) return;
+    const targetId = taskToArchive._id || taskToArchive.id;
+
+    try {
+      await apiClient.delete(`/tasks/${targetId}`);
+      await refreshTeamTasks();
+      showToast("success", `Task "${taskToArchive.name}" archived.`);
+    } catch (err) {
+      showToast("error", err.message || "Failed to archive task.");
+    } finally {
+      setTaskToArchive(null);
+    }
+  };
+
+  const handleConfirmRestoreTask = async () => {
+    if (!taskToRestore) return;
+    const targetId = taskToRestore._id || taskToRestore.id;
+
+    try {
+      const res = await apiClient.patch(`/tasks/${targetId}/restore`);
+      await refreshTeamTasks();
+      showToast("success", res?.message || `Task "${taskToRestore.name}" restored.`);
+    } catch (err) {
+      showToast("error", err.message || "Failed to restore task.");
+    } finally {
+      setTaskToRestore(null);
     }
   };
 
@@ -509,20 +637,16 @@ const Tasks = () => {
 
   const openCreateModal = () => {
     if (!canCreateTask) {
-      setToastMessage("You must be an active team member to create tasks.");
+      showToast(
+        "error",
+        isTeamArchived
+          ? "Cannot create tasks in an archived team."
+          : "You must be an active team member to create tasks."
+      );
       return;
     }
 
-    setNewTask({
-      name: "",
-      description: "",
-      project: availableProjects[0]?._id || availableProjects[0]?.id || "",
-      assignedTo: activeTeamMembers[0]?.user?.id || null,
-      status: "TODO",
-      priority: "MEDIUM",
-      dueDate: "",
-    });
-
+    setModalError("");
     setIsCreateModalOpen(true);
   };
 
@@ -534,109 +658,128 @@ const Tasks = () => {
 
   return (
     <div className="space-y-6">
+      {(errorMessage || tasksError) && (
+        <Alert
+          variant="error"
+          message={[errorMessage, tasksError].filter(Boolean).join(" • ")}
+        />
+      )}
+
       {/* HEADER */}
-      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Tasks</h1>
-          <p className="mt-1 text-sm text-gray-500">
-            Manage tasks across your team projects.
-          </p>
-        </div>
+      <PageHeader
+        title="Tasks"
+        description="Manage tasks across your team projects."
+        className="mb-2"
+        actions={
+          <Button
+            type="button"
+            variant="primary"
+            size="md"
+            onClick={openCreateModal}
+            disabled={!canCreateTask}
+            title={
+              isTeamArchived
+                ? "Archived teams are read-only"
+                : !selectedTeamId
+                  ? "Select a team first"
+                  : "Create Task"
+            }
+          >
+            <span className="inline-flex items-center gap-2">
+              <Plus className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+              <span>Create Task</span>
+            </span>
+          </Button>
+        }
+      />
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          disabled={!canCreateTask}
-          className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium text-white transition cursor-pointer ${
-            canCreateTask
-              ? "bg-blue-600 hover:bg-blue-700"
-              : "cursor-not-allowed bg-gray-400"
-          }`}
-        >
-          <Plus size={18} />
-          Create Task
-        </button>
-      </div>
+      {availableTeams.length === 0 ? (
+        <EmptyState
+          icon={Users}
+          title="No teams yet"
+          description="Create a new team or accept a team invitation to start managing tasks."
+          actionLabel="Go to Teams"
+          onAction={() => navigate("/team")}
+        />
+      ) : (
+        <>
+          {isTeamArchived && (
+            <Alert variant="warning">
+              This team is archived and read-only. Tasks remain visible, while creating, editing, archiving, and restoring tasks are disabled.
+            </Alert>
+          )}
 
-      {/* TEAM SELECTOR */}
-      <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-              <Users size={20} />
-            </div>
+          {/* TEAM SELECTOR */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                  <Users className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
+                </div>
 
-            <div>
-              <p className="text-xs font-medium uppercase tracking-wide text-gray-400">
-                Current team
-              </p>
-              <p className="font-semibold text-gray-900">
-                {selectedTeam?.name || "No team selected"}
-              </p>
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Current team
+                  </p>
+                  <p className="text-sm font-semibold text-slate-900">
+                    {selectedTeam?.name || "No team selected"}
+                  </p>
+                </div>
+              </div>
+
+              <select
+                aria-label="Select team"
+                value={selectedTeamId || ""}
+                onChange={(e) => handleTeamChange(e.target.value)}
+                className={getInputClasses({ className: "sm:w-auto sm:min-w-[200px]" })}
+              >
+                {availableTeams.map((team) => {
+                  const tId = team._id || team.id;
+                  return (
+                    <option key={tId} value={tId}>
+                      {team.name}{team.archivedAt ? " (Archived)" : ""}
+                    </option>
+                  );
+                })}
+              </select>
             </div>
           </div>
 
-          <select
-            value={selectedTeamId || ""}
-            onChange={(e) => handleTeamChange(e.target.value)}
-            className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-          >
-            {availableTeams.length === 0 ? (
-              <option value="">No teams available</option>
-            ) : (
-              availableTeams.map((team) => {
-                const tId = team._id || team.id;
-                return (
-                  <option key={tId} value={tId}>
-                    {team.name}
-                  </option>
-                );
-              })
-            )}
-          </select>
-        </div>
-
-        {!canCreateTask && selectedTeamId && (
-          <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">
-            You are not an active member of this team.
-          </p>
-        )}
-      </div>
-
       {/* FILTERS */}
-      <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-5">
           {/* Search */}
           <div className="relative lg:col-span-2">
             <Search
-              size={18}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              strokeWidth={2}
+              aria-hidden="true"
             />
             <input
               type="search"
+              aria-label="Search tasks"
               value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setCurrentPage(1);
-              }}
+              onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search tasks..."
-              className="w-full rounded-lg border border-gray-300 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className={getInputClasses({ className: "pl-9" })}
             />
           </div>
 
           {/* Status */}
           <div className="relative">
             <Filter
-              size={16}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              strokeWidth={2}
+              aria-hidden="true"
             />
             <select
+              aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => {
                 setStatusFilter(e.target.value);
                 setCurrentPage(1);
               }}
-              className="w-full appearance-none rounded-lg border border-gray-300 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-500"
+              className={getInputClasses({ className: "appearance-none pl-9" })}
             >
               <option value="ALL">All statuses</option>
               <option value="TODO">To do</option>
@@ -647,12 +790,13 @@ const Tasks = () => {
 
           {/* Priority */}
           <select
+            aria-label="Filter by priority"
             value={priorityFilter}
             onChange={(e) => {
               setPriorityFilter(e.target.value);
               setCurrentPage(1);
             }}
-            className="rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+            className={getInputClasses()}
           >
             <option value="ALL">All priorities</option>
             <option value="LOW">Low</option>
@@ -662,12 +806,13 @@ const Tasks = () => {
 
           {/* Assignee */}
           <select
+            aria-label="Filter by assignee"
             value={assigneeFilter}
             onChange={(e) => {
               setAssigneeFilter(e.target.value);
               setCurrentPage(1);
             }}
-            className="rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+            className={getInputClasses()}
           >
             <option value="ALL">All assignees</option>
             {activeTeamMembers.map((member) => (
@@ -679,12 +824,18 @@ const Tasks = () => {
         </div>
 
         {/* Sort */}
-        <div className="mt-3 flex items-center justify-between border-t border-gray-100 pt-3 text-xs text-gray-500">
-          <span>Sort by</span>
+        <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-600">
+          <label htmlFor="tasks-sort-by" className="font-medium">
+            Sort by
+          </label>
           <select
+            id="tasks-sort-by"
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value)}
-            className="rounded border border-gray-200 bg-transparent px-2 py-1 text-xs text-gray-700 outline-none"
+            onChange={(e) => {
+              setSortBy(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
           >
             <option value="dueDate">Due Date</option>
             <option value="createdAt">Date Created</option>
@@ -695,43 +846,99 @@ const Tasks = () => {
         </div>
       </div>
 
-      {/* TASK SUMMARY */}
-      <div className="flex items-center justify-between">
+      {/* TASK SUMMARY + ACTIVE / ARCHIVED SWITCH */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2">
-          <CheckSquare size={20} className="text-blue-600" />
-          <h2 className="font-semibold text-gray-900">
-            {selectedTeam?.name || "Team"} tasks
+          <CheckSquare className="h-5 w-5 text-indigo-600" strokeWidth={2} aria-hidden="true" />
+          <h2 className="text-base font-semibold text-slate-900">
+            {selectedTeam?.name || "Team"} {viewMode === "archived" ? "archived tasks" : "tasks"}
           </h2>
+          {!tasksLoading && (
+            <span className="text-sm text-slate-600">
+              ({totalTasks} {totalTasks === 1 ? "task" : "tasks"})
+            </span>
+          )}
         </div>
 
-        <p className="text-sm text-gray-500">
-          {filteredTasks.length} {filteredTasks.length === 1 ? "task" : "tasks"}
-        </p>
+        <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs font-medium self-start sm:self-auto shadow-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode("active");
+              setCurrentPage(1);
+            }}
+            className={`rounded-lg px-3 py-1.5 transition focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 cursor-pointer ${
+              viewMode === "active"
+                ? "bg-indigo-50 font-semibold text-indigo-700"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Active Tasks
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode("archived");
+              setCurrentPage(1);
+            }}
+            className={`rounded-lg px-3 py-1.5 transition focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 cursor-pointer ${
+              viewMode === "archived"
+                ? "bg-amber-50 font-semibold text-amber-800"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Archived Tasks
+          </button>
+        </div>
       </div>
 
       {/* TASK LIST */}
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-        {paginatedTasks.length === 0 ? (
-          <div className="px-6 py-16 text-center">
-            <CheckCircle2 size={42} className="mx-auto text-gray-300" />
-            <h3 className="mt-4 font-semibold text-gray-900">No tasks found</h3>
-            <p className="mt-1 text-sm text-gray-500">
-              Try changing your filters or create a new task.
-            </p>
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+        {tasksLoading ? (
+          <div className="divide-y divide-slate-100" aria-busy="true" aria-label="Loading team tasks">
+            {[1, 2, 3].map((row) => (
+              <div key={row} className="animate-pulse p-5">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex-1 space-y-2.5">
+                    <div className="h-4 w-56 rounded bg-slate-200" />
+                    <div className="h-3 w-80 max-w-full rounded bg-slate-100" />
+                    <div className="flex gap-2 pt-1">
+                      <div className="h-5 w-20 rounded-full bg-slate-100" />
+                      <div className="h-5 w-16 rounded-full bg-slate-100" />
+                    </div>
+                  </div>
+                  <div className="hidden h-8 w-28 rounded-lg bg-slate-100 sm:block" />
+                </div>
+              </div>
+            ))}
           </div>
+        ) : tasksList.length === 0 ? (
+          <EmptyState
+            icon={CheckSquare}
+            title={viewMode === "archived" ? "No archived tasks found" : "No tasks found"}
+            description={
+              viewMode === "archived"
+                ? "Archived tasks for this team will appear here."
+                : "Try changing your filters or create a new task."
+            }
+            className="border-0 rounded-none"
+          />
         ) : (
-          <div className="divide-y divide-gray-100">
-            {paginatedTasks.map((task) => {
+          <div className="divide-y divide-slate-100">
+            {tasksList.map((task) => {
               const taskId = task._id || task.id;
+              const isTaskArchived = Boolean(task.archivedAt);
+              const projectArchived = isParentProjectArchived(task);
+              const editable = canEditTask(task);
+              const lifecycleAllowed = canManageTaskLifecycle(task);
 
               const taskProjectId =
                 task.project?._id || task.project?.id || task.project;
-              const project =
-                typeof task.project === "object" && task.project !== null && task.project.name
-                  ? task.project
-                  : projectsList.find(
-                      (p) => (p._id || p.id)?.toString() === taskProjectId?.toString()
-                    );
+              const project = task.project?.name
+                ? task.project
+                : projectsList.find(
+                    (p) => (p._id || p.id)?.toString() === taskProjectId?.toString()
+                  );
 
               const assigneeId =
                 task.assignedTo?._id || task.assignedTo?.id || task.assignedTo;
@@ -742,94 +949,81 @@ const Tasks = () => {
                       (m) => m.user?.id?.toString() === assigneeId?.toString()
                     )?.user;
 
-              const overdue = isOverdue(task.dueDate, task.status);
+              const overdue = !isTaskArchived && isOverdue(task.dueDate, task.status);
 
               return (
-                <div key={taskId} className="p-5 transition hover:bg-gray-50">
+                <div
+                  key={taskId}
+                  className={`p-5 transition hover:bg-slate-50/80 ${isTaskArchived ? "bg-amber-50/25" : ""}`}
+                >
                   <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
                     {/* Task information */}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-start gap-3">
                         <div
-                          className={`mt-1 h-3 w-3 shrink-0 rounded-full ${
-                            task.status === "COMPLETED"
-                              ? "bg-green-500"
-                              : task.status === "IN_PROGRESS"
-                              ? "bg-blue-500"
-                              : "bg-gray-300"
+                          aria-hidden="true"
+                          className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                            isTaskArchived
+                              ? "bg-amber-500"
+                              : task.status === "COMPLETED"
+                                ? "bg-emerald-500"
+                                : task.status === "IN_PROGRESS"
+                                  ? "bg-indigo-600"
+                                  : "bg-slate-300"
                           }`}
                         />
 
-                        <div className="min-w-0">
-                          <Link
-                            to={`/tasks/${taskId}`}
-                            state={{ task }}
-                            className="font-semibold text-gray-900 hover:text-blue-600"
-                          >
-                            {task.name}
-                          </Link>
+                        <div className="min-w-0 flex-1">
+                          {isTaskArchived ? (
+                            <span className="text-sm font-semibold text-slate-800">
+                              {task.name}
+                            </span>
+                          ) : (
+                            <Link
+                              to={`/tasks/${taskId}`}
+                              className="rounded text-sm font-semibold text-slate-900 transition hover:text-indigo-600 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+                            >
+                              {task.name}
+                            </Link>
+                          )}
 
                           {task.description && (
-                            <p className="mt-1 line-clamp-2 text-sm text-gray-500">
+                            <p className="mt-1 line-clamp-2 text-sm text-slate-600">
                               {task.description}
                             </p>
                           )}
 
                           <div className="mt-3 flex flex-wrap items-center gap-2">
+                            {isTaskArchived && <StatusBadge status="ARCHIVED" />}
+
                             {/* Project */}
                             {project && (
-                              <span className="rounded-md bg-gray-100 px-2 py-1 text-xs font-medium text-gray-600">
-                                {project.name}
+                              <span className="rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                                {project.name}{projectArchived ? " (Archived)" : ""}
                               </span>
                             )}
 
                             {/* Status */}
-                            <span
-                              className={`rounded-md px-2 py-1 text-xs font-medium ${
-                                task.status === "COMPLETED"
-                                  ? "bg-green-100 text-green-700"
-                                  : task.status === "IN_PROGRESS"
-                                  ? "bg-blue-100 text-blue-700"
-                                  : "bg-gray-100 text-gray-600"
-                              }`}
-                            >
-                              {task.status === "IN_PROGRESS"
-                                ? "In progress"
-                                : task.status === "COMPLETED"
-                                ? "Completed"
-                                : "To do"}
-                            </span>
+                            <StatusBadge status={task.status} />
 
                             {/* Priority */}
-                            <span
-                              className={`rounded-md px-2 py-1 text-xs font-medium ${
-                                task.priority === "HIGH"
-                                  ? "bg-red-100 text-red-700"
-                                  : task.priority === "MEDIUM"
-                                  ? "bg-yellow-100 text-yellow-700"
-                                  : "bg-green-100 text-green-700"
-                              }`}
-                            >
-                              {task.priority}
-                            </span>
+                            <PriorityBadge priority={task.priority} />
                           </div>
                         </div>
                       </div>
                     </div>
 
                     {/* Right side */}
-                    <div className="flex flex-wrap items-center gap-4 lg:justify-end">
+                    <div className="flex flex-wrap items-center gap-3 sm:gap-4 lg:justify-end">
                       {/* Assignee */}
                       {assignee && (
                         <div className="flex items-center gap-2">
-                          <div
-                            className={`flex h-8 w-8 items-center justify-center rounded-full text-xs font-semibold ${getAvatarColor(
-                              assignee.id || assignee._id
-                            )}`}
-                          >
-                            {getInitials(assignee.name)}
-                          </div>
-                          <span className="max-w-[130px] truncate text-sm text-gray-600">
+                          <Avatar
+                            name={assignee.name}
+                            colorKey={assignee.id || assignee._id || assignee.name}
+                            size="sm"
+                          />
+                          <span className="max-w-[130px] truncate text-sm text-slate-700">
                             {assignee.name}
                           </span>
                         </div>
@@ -837,22 +1031,73 @@ const Tasks = () => {
 
                       {/* Due date */}
                       <div
-                        className={`flex items-center gap-2 text-sm ${
-                          overdue ? "font-medium text-red-600" : "text-gray-500"
+                        className={`flex items-center gap-1.5 text-xs ${
+                          overdue ? "font-semibold text-red-600" : "font-medium text-slate-600"
                         }`}
                       >
-                        <Calendar size={16} />
-                        {formatDate(task.dueDate)}
+                        <Calendar className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+                        <span>
+                          {isTaskArchived
+                            ? `Archived ${formatDate(task.archivedAt)}`
+                            : formatDate(task.dueDate)}
+                        </span>
                       </div>
 
-                      {/* Archive */}
-                      <button
-                        type="button"
-                        onClick={() => handleArchiveTask(taskId)}
-                        className="text-sm font-medium text-gray-400 transition hover:text-red-600 cursor-pointer"
-                      >
-                        Archive
-                      </button>
+                      {/* Edit (active tasks only, permitted users) */}
+                      {!isTaskArchived && editable && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalError("");
+                            setEditingTask(task);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-indigo-700 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 cursor-pointer"
+                          title="Edit Task"
+                        >
+                          <Edit className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+
+                      {/* Archive (OWNER / ADMIN only, active tasks) */}
+                      {!isTaskArchived && isTeamAdminOrOwner && (
+                        <button
+                          type="button"
+                          disabled={!lifecycleAllowed}
+                          onClick={() => setTaskToArchive(task)}
+                          title={
+                            isTeamArchived
+                              ? "Archived team is read-only"
+                              : projectArchived
+                                ? "Parent project is archived"
+                                : "Archive Task"
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-red-50 hover:text-red-700 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Archive className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                          <span>Archive</span>
+                        </button>
+                      )}
+
+                      {/* Restore (OWNER / ADMIN only, archived tasks) */}
+                      {isTaskArchived && isTeamAdminOrOwner && (
+                        <button
+                          type="button"
+                          disabled={!lifecycleAllowed}
+                          onClick={() => setTaskToRestore(task)}
+                          title={
+                            isTeamArchived
+                              ? "Cannot restore tasks in an archived team"
+                              : projectArchived
+                                ? "Cannot restore tasks in an archived project"
+                                : "Restore Task"
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <ArchiveRestore className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                          <span>Restore</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -863,247 +1108,120 @@ const Tasks = () => {
       </div>
 
       {/* PAGINATION */}
-      {filteredTasks.length > 0 && (
-        <div className="flex items-center justify-between">
-          <p className="text-sm text-gray-500">
-            Page {safeCurrentPage} of {totalPages}
+      {!tasksLoading && totalTasks > 0 && (
+        <div className="flex flex-col gap-3 border-t border-slate-200 pt-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-slate-600">
+            Page {safeCurrentPage} of {totalPages} ({totalTasks}{" "}
+            {totalTasks === 1 ? "task" : "tasks"})
           </p>
 
           <div className="flex items-center gap-2">
-            <button
+            <Button
               type="button"
-              disabled={safeCurrentPage === 1}
+              variant="secondary"
+              size="sm"
+              aria-label="Previous page"
+              disabled={tasksLoading || safeCurrentPage <= 1}
               onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
-              className="rounded-lg border border-gray-300 p-2 text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
-              <ChevronLeft size={18} />
-            </button>
+              <span className="inline-flex items-center gap-1">
+                <ChevronLeft className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                <span>Previous</span>
+              </span>
+            </Button>
 
-            <button
+            <Button
               type="button"
-              disabled={safeCurrentPage === totalPages}
+              variant="secondary"
+              size="sm"
+              aria-label="Next page"
+              disabled={tasksLoading || safeCurrentPage >= totalPages}
               onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))}
-              className="rounded-lg border border-gray-300 p-2 text-gray-600 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
-              <ChevronRight size={18} />
-            </button>
+              <span className="inline-flex items-center gap-1">
+                <span>Next</span>
+                <ChevronRight className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+              </span>
+            </Button>
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* CREATE TASK MODAL */}
-      {isCreateModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-xl">
-            {/* Modal header */}
-            <div className="border-b border-gray-200 px-6 py-5">
-              <h2 className="text-lg font-semibold text-gray-900">Create task</h2>
-              <p className="mt-1 text-sm text-gray-500">
-                Create a task for{" "}
-                <span className="font-medium text-gray-700">
-                  {selectedTeam?.name}
-                </span>
-              </p>
-            </div>
+      <Modal
+        isOpen={isCreateModalOpen}
+        onClose={() => {
+          setIsCreateModalOpen(false);
+          setModalError("");
+        }}
+        title="Create Task"
+        description={selectedTeam ? `Create a task for ${selectedTeam.name}.` : ""}
+      >
+        <TaskForm
+          projects={availableProjects}
+          members={activeTeamMembers}
+          onSubmit={handleCreateTask}
+          onCancel={() => {
+            setIsCreateModalOpen(false);
+            setModalError("");
+          }}
+          submitLabel={isSubmitting ? "Creating..." : "Create Task"}
+          isSubmitting={isSubmitting}
+          error={modalError}
+        />
+      </Modal>
 
-            {/* Form */}
-            <form onSubmit={handleCreateTask} className="space-y-5 p-6">
-              {/* Task name */}
-              <div>
-                <label className="mb-1.5 block text-sm font-medium text-gray-700">
-                  Task name
-                </label>
-                <input
-                  type="text"
-                  value={newTask.name}
-                  onChange={(e) =>
-                    setNewTask((prev) => ({ ...prev, name: e.target.value }))
-                  }
-                  placeholder="e.g. Build login page"
-                  required
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-              </div>
+      {/* EDIT TASK MODAL */}
+      <Modal
+        isOpen={Boolean(editingTask)}
+        onClose={() => {
+          setEditingTask(null);
+          setModalError("");
+        }}
+        title="Edit Task"
+        description="Update task details, status, priority, or assignee."
+      >
+        {editingTask && (
+          <TaskForm
+            key={`${editingTask._id || editingTask.id}-${editingTask.updatedAt || editingTask.name}`}
+            initialData={editingTask}
+            projects={availableProjects}
+            members={activeTeamMembers}
+            onSubmit={handleUpdateTask}
+            onCancel={() => {
+              setEditingTask(null);
+              setModalError("");
+            }}
+            submitLabel={isSubmitting ? "Saving..." : "Save Changes"}
+            isSubmitting={isSubmitting}
+            error={modalError}
+          />
+        )}
+      </Modal>
 
-              {/* Description */}
-              <div>
-                <label className="mb-1.5 block text-sm font-medium text-gray-700">
-                  Description
-                </label>
-                <textarea
-                  value={newTask.description}
-                  onChange={(e) =>
-                    setNewTask((prev) => ({
-                      ...prev,
-                      description: e.target.value,
-                    }))
-                  }
-                  rows={3}
-                  placeholder="Describe the task..."
-                  className="w-full resize-none rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                />
-              </div>
+      {/* ARCHIVE CONFIRMATION */}
+      <ConfirmDialog
+        isOpen={Boolean(taskToArchive)}
+        onClose={() => setTaskToArchive(null)}
+        onConfirm={handleConfirmArchiveTask}
+        title="Archive Task"
+        message={`Are you sure you want to archive "${taskToArchive?.name}"? Its comments and activity history will be preserved.`}
+        confirmText="Archive Task"
+        isDestructive={true}
+      />
 
-              {/* Project */}
-              <div>
-                <label className="mb-1.5 block text-sm font-medium text-gray-700">
-                  Project
-                </label>
-                <select
-                  value={newTask.project}
-                  onChange={(e) =>
-                    setNewTask((prev) => ({ ...prev, project: e.target.value }))
-                  }
-                  required
-                  className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                >
-                  <option value="">Select a project</option>
-                  {availableProjects.map((project) => {
-                    const pId = project._id || project.id;
-                    return (
-                      <option key={pId} value={pId}>
-                        {project.name}
-                      </option>
-                    );
-                  })}
-                </select>
-
-                {availableProjects.length === 0 && (
-                  <p className="mt-1 text-xs text-red-500">
-                    This team has no active projects. Create a project first.
-                  </p>
-                )}
-              </div>
-
-              {/* Assignee */}
-              <div>
-                <label className="mb-1.5 block text-sm font-medium text-gray-700">
-                  Assign to
-                </label>
-                <select
-                  value={newTask.assignedTo || ""}
-                  onChange={(e) =>
-                    setNewTask((prev) => ({
-                      ...prev,
-                      assignedTo: e.target.value || null,
-                    }))
-                  }
-                  className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                >
-                  <option value="">Unassigned</option>
-                  {activeTeamMembers.map((member) => (
-                    <option key={member.user.id} value={member.user.id}>
-                      {member.user.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Status + Priority */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-sm font-medium text-gray-700">
-                    Status
-                  </label>
-                  <select
-                    value={newTask.status}
-                    onChange={(e) =>
-                      setNewTask((prev) => ({
-                        ...prev,
-                        status: e.target.value,
-                      }))
-                    }
-                    className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500"
-                  >
-                    <option value="TODO">To do</option>
-                    <option value="IN_PROGRESS">In progress</option>
-                    <option value="COMPLETED">Completed</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-sm font-medium text-gray-700">
-                    Priority
-                  </label>
-                  <select
-                    value={newTask.priority}
-                    onChange={(e) =>
-                      setNewTask((prev) => ({
-                        ...prev,
-                        priority: e.target.value,
-                      }))
-                    }
-                    className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500"
-                  >
-                    <option value="LOW">Low</option>
-                    <option value="MEDIUM">Medium</option>
-                    <option value="HIGH">High</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Due date */}
-              <div>
-                <label className="mb-1.5 block text-sm font-medium text-gray-700">
-                  Due date
-                </label>
-                <input
-                  type="date"
-                  value={newTask.dueDate}
-                  onChange={(e) =>
-                    setNewTask((prev) => ({
-                      ...prev,
-                      dueDate: e.target.value,
-                    }))
-                  }
-                  required
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500"
-                />
-              </div>
-
-              {/* Buttons */}
-              <div className="flex justify-end gap-3 border-t border-gray-100 pt-4">
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => setIsCreateModalOpen(false)}
-                  className="rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 cursor-pointer"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={
-                    isSubmitting ||
-                    !canCreateTask ||
-                    availableProjects.length === 0
-                  }
-                  className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-400 cursor-pointer"
-                >
-                  {isSubmitting ? "Creating..." : "Create task"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* TOAST */}
-      {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-[60] rounded-lg bg-gray-900 px-4 py-3 text-sm font-medium text-white shadow-lg">
-          <div className="flex items-center gap-3">
-            <span>{toastMessage}</span>
-            <button
-              type="button"
-              onClick={() => setToastMessage("")}
-              className="text-gray-400 hover:text-white cursor-pointer"
-            >
-              ×
-            </button>
-          </div>
-        </div>
-      )}
+      {/* RESTORE CONFIRMATION */}
+      <ConfirmDialog
+        isOpen={Boolean(taskToRestore)}
+        onClose={() => setTaskToRestore(null)}
+        onConfirm={handleConfirmRestoreTask}
+        title="Restore Task"
+        message={`Restore "${taskToRestore?.name}" back to the active task board?`}
+        confirmText="Restore Task"
+        isDestructive={false}
+      />
     </div>
   );
 };
